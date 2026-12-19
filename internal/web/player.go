@@ -225,38 +225,41 @@ func (p *playerController) ClearParty(ctx context.Context) error {
 	return nil
 }
 
-func (p *playerController) startRequestLocked(ctx context.Context, item catalog.Request, now time.Time) error {
+// validateRequest returns the playable duration of item. It marks the request
+// skipped and returns errTrackNotFound or errDurationUnknown when it cannot play.
+func (p *playerController) validateRequest(ctx context.Context, item catalog.Request) (float64, error) {
+	skip := func(reason error) (float64, error) {
+		if err := p.repo.SetRequestStatus(ctx, item.ID, catalog.RequestSkipped); err != nil {
+			return 0, err
+		}
+		return 0, reason
+	}
 	duration := item.DurationSeconds
 	if duration <= 0 {
-		var err error
-		duration, err = catalog.CDGDuration(item.CDGPath)
-		if err != nil {
-			if os.IsNotExist(err) {
-				if updateErr := p.repo.SetRequestStatus(ctx, item.ID, catalog.RequestSkipped); updateErr != nil {
-					return updateErr
-				}
-				return errTrackNotFound
-			}
-			return err
+		measured, err := catalog.CDGDuration(item.CDGPath)
+		if os.IsNotExist(err) {
+			return skip(errTrackNotFound)
 		}
+		if err != nil {
+			return 0, err
+		}
+		duration = measured
 	}
 	if duration <= 0 || item.CDGPath == "" || item.MP3Path == "" {
-		if err := p.repo.SetRequestStatus(ctx, item.ID, catalog.RequestSkipped); err != nil {
-			return err
-		}
-		return errDurationUnknown
+		return skip(errDurationUnknown)
 	}
-	if _, err := os.Stat(item.CDGPath); err != nil {
-		if e := p.repo.SetRequestStatus(ctx, item.ID, catalog.RequestSkipped); e != nil {
-			return e
+	for _, file := range []string{item.CDGPath, item.MP3Path} {
+		if _, err := os.Stat(file); err != nil {
+			return skip(errTrackNotFound)
 		}
-		return errTrackNotFound
 	}
-	if _, err := os.Stat(item.MP3Path); err != nil {
-		if e := p.repo.SetRequestStatus(ctx, item.ID, catalog.RequestSkipped); e != nil {
-			return e
-		}
-		return errTrackNotFound
+	return duration, nil
+}
+
+func (p *playerController) startRequestLocked(ctx context.Context, item catalog.Request, now time.Time) error {
+	duration, err := p.validateRequest(ctx, item)
+	if err != nil {
+		return err
 	}
 	if err := p.repo.SetRequestStatus(ctx, item.ID, catalog.RequestPlaying); err != nil {
 		return err
@@ -271,31 +274,12 @@ func (p *playerController) nextPlayableLocked(ctx context.Context) (catalog.Requ
 		if err != nil {
 			return catalog.Request{}, err
 		}
-		duration := item.DurationSeconds
-		if duration <= 0 {
-			var durationErr error
-			duration, durationErr = catalog.CDGDuration(item.CDGPath)
-			if durationErr != nil && !os.IsNotExist(durationErr) {
-				return catalog.Request{}, durationErr
-			}
-		}
-		if duration <= 0 {
-			if err := p.repo.SetRequestStatus(ctx, item.ID, catalog.RequestSkipped); err != nil {
-				return catalog.Request{}, err
-			}
+		duration, err := p.validateRequest(ctx, item)
+		if errors.Is(err, errTrackNotFound) || errors.Is(err, errDurationUnknown) {
 			continue
 		}
-		if _, err := os.Stat(item.CDGPath); err != nil {
-			if e := p.repo.SetRequestStatus(ctx, item.ID, catalog.RequestSkipped); e != nil {
-				return catalog.Request{}, e
-			}
-			continue
-		}
-		if _, err := os.Stat(item.MP3Path); err != nil {
-			if e := p.repo.SetRequestStatus(ctx, item.ID, catalog.RequestSkipped); e != nil {
-				return catalog.Request{}, e
-			}
-			continue
+		if err != nil {
+			return catalog.Request{}, err
 		}
 		item.DurationSeconds = duration
 		return item, nil
@@ -339,28 +323,21 @@ func (p *playerController) advanceLocked(now time.Time) bool {
 			item, err = p.nextPlayableLocked(context.Background())
 		} else if err != nil {
 			log.Printf("read announced request: %v", err)
-			p.state.Status = "ended"
-			p.clearAnnouncementLocked()
-			return true
+			return p.endLocked()
 		}
 		if errors.Is(err, sql.ErrNoRows) {
-			p.state.Status = "ended"
-			p.clearAnnouncementLocked()
-			return true
+			return p.endLocked()
 		}
 		if err != nil {
 			log.Printf("find announced request: %v", err)
-			p.state.Status = "ended"
-			p.clearAnnouncementLocked()
-			return true
+			return p.endLocked()
 		}
 		if err := p.startRequestLocked(context.Background(), item, now); err != nil {
 			if errors.Is(err, errTrackNotFound) || errors.Is(err, errDurationUnknown) {
 				return p.announceNextLocked(now)
 			}
 			log.Printf("start queued request: %v", err)
-			p.state.Status = "ended"
-			p.clearAnnouncementLocked()
+			p.endLocked()
 		}
 		return true
 	}
@@ -372,15 +349,11 @@ func (p *playerController) announceNextLocked(now time.Time) bool {
 	for {
 		item, err := p.nextPlayableLocked(ctx)
 		if errors.Is(err, sql.ErrNoRows) {
-			p.state.Status = "ended"
-			p.clearAnnouncementLocked()
-			return true
+			return p.endLocked()
 		}
 		if err != nil {
 			log.Printf("find next request: %v", err)
-			p.state.Status = "ended"
-			p.clearAnnouncementLocked()
-			return true
+			return p.endLocked()
 		}
 		delay, err := p.repo.TransitionDelay(ctx)
 		if err != nil {
@@ -401,11 +374,15 @@ func (p *playerController) announceNextLocked(now time.Time) bool {
 			return true
 		} else if !errors.Is(err, errTrackNotFound) && !errors.Is(err, errDurationUnknown) {
 			log.Printf("start queued request: %v", err)
-			p.state.Status = "ended"
-			p.clearAnnouncementLocked()
-			return true
+			return p.endLocked()
 		}
 	}
+}
+
+func (p *playerController) endLocked() bool {
+	p.state.Status = "ended"
+	p.clearAnnouncementLocked()
+	return true
 }
 
 func (p *playerController) clearAnnouncementLocked() {

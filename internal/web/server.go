@@ -1,6 +1,7 @@
 package web
 
 import (
+	"database/sql"
 	"embed"
 	"encoding/json"
 	"errors"
@@ -39,6 +40,7 @@ type Server struct {
 	mux        *http.ServeMux
 	shutdownCh chan struct{}
 	shutdown   sync.Once
+	maxPending int
 }
 
 type CatalogPage struct {
@@ -69,42 +71,58 @@ type AdminPage struct {
 	TransitionDelay int
 }
 
-func New(repo *catalog.Repository, scanner *indexer.Indexer, library, token string) *Server {
+type Option func(*Server)
+
+// WithMaxPendingRequests limits queued songs per requester; 0 means unlimited.
+func WithMaxPendingRequests(n int) Option { return func(s *Server) { s.maxPending = n } }
+
+func New(repo *catalog.Repository, scanner *indexer.Indexer, library, token string, opts ...Option) *Server {
 	t := template.Must(template.New("pages").Funcs(template.FuncMap{
 		"inc": func(value int) int { return value + 1 },
 		"dec": func(value int) int { return value - 1 },
 	}).ParseFS(assets, "templates/*.html"))
 	s := &Server{repo: repo, indexer: scanner, library: library, adminToken: token, templates: t, updates: make(map[chan struct{}]struct{}), shutdownCh: make(chan struct{})}
+	for _, opt := range opts {
+		opt(s)
+	}
 	s.player = newPlayerController(repo, s.signal)
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", s.home)
-	mux.HandleFunc("/catalog", s.catalog)
-	mux.HandleFunc("/artists", s.directory("artist"))
-	mux.HandleFunc("/genres", s.directory("genre"))
-	mux.HandleFunc("/admin", s.admin)
-	mux.HandleFunc("/greetings", s.page("templates/greetings.html"))
-	mux.HandleFunc("/projector", s.page("templates/projector.html"))
-	mux.HandleFunc("/lyrics", s.page("templates/lyrics.html"))
-	mux.Handle("/static/", http.StripPrefix("/static/", http.FileServer(http.FS(mustSub(assets, "static")))))
+	mux.HandleFunc("/catalog", onlyGET(s.catalog))
+	mux.HandleFunc("/artists", onlyGET(s.directory("artist")))
+	mux.HandleFunc("/genres", onlyGET(s.directory("genre")))
+	mux.HandleFunc("/admin", onlyGET(s.admin))
+	mux.HandleFunc("/greetings", onlyGET(s.page("templates/greetings.html")))
+	mux.HandleFunc("/projector", onlyGET(s.page("templates/projector.html")))
+	mux.HandleFunc("/lyrics", onlyGET(s.page("templates/lyrics.html")))
+	mux.Handle("/static/", http.StripPrefix("/static/", staticHandler(mustSub(assets, "static"))))
 	mux.HandleFunc("/api/events", s.events)
-	mux.HandleFunc("/api/state", s.stateHandler)
-	mux.HandleFunc("/api/admin/index", s.indexLibrary)
-	mux.HandleFunc("/api/admin/clear-party", s.clearParty)
-	mux.HandleFunc("/api/admin/transition-delay", s.transitionDelay)
-	mux.HandleFunc("/api/control", s.control)
-	mux.HandleFunc("/api/profile", s.profile)
-	mux.HandleFunc("/api/requests", s.requests)
-	mux.HandleFunc("/api/greetings", s.greetings)
-	mux.HandleFunc("/api/ticker", s.tickerGreetings)
-	mux.HandleFunc("/media/", s.media)
-	mux.HandleFunc("/request-media/", s.requestMedia)
+	mux.HandleFunc("/api/state", onlyGET(s.stateHandler))
+	mux.HandleFunc("/api/admin/index", onlyPOST(s.requireAdmin(s.indexLibrary)))
+	mux.HandleFunc("/api/admin/clear-party", onlyPOST(s.requireAdmin(s.clearParty)))
+	mux.HandleFunc("/api/admin/transition-delay", s.requireAdmin(byMethod(methodMap{http.MethodGet: s.getTransitionDelay, http.MethodPost: s.setTransitionDelay})))
+	mux.HandleFunc("/api/control", onlyPOST(s.requireAdmin(s.control)))
+	mux.HandleFunc("/api/profile", byMethod(methodMap{http.MethodGet: s.getProfile, http.MethodPost: s.setProfile}))
+	mux.HandleFunc("/api/requests", byMethod(methodMap{http.MethodGet: s.requireAdmin(s.listRequests), http.MethodPost: s.addRequest}))
+	mux.HandleFunc("/api/greetings", byMethod(methodMap{http.MethodGet: s.listGreetings, http.MethodPost: s.addGreeting}))
+	mux.HandleFunc("/api/ticker", onlyGET(s.tickerGreetings))
+	mux.HandleFunc("/media/", mediaHandler("media", func(r *http.Request, id int64) (string, string, error) {
+		track, err := s.repo.Get(r.Context(), id)
+		return track.CDGPath, track.MP3Path, err
+	}))
+	mux.HandleFunc("/request-media/", mediaHandler("request-media", func(r *http.Request, id int64) (string, string, error) {
+		item, err := s.repo.Request(r.Context(), id)
+		return item.CDGPath, item.MP3Path, err
+	}))
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusNoContent) })
 	s.mux = mux
 	return s
 }
 
-func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) { s.mux.ServeHTTP(w, r) }
-func (s *Server) BeginShutdown()                                   { s.shutdown.Do(func() { close(s.shutdownCh) }) }
+func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	withRecover(s.mux).ServeHTTP(w, r)
+}
+func (s *Server) BeginShutdown() { s.shutdown.Do(func() { close(s.shutdownCh) }) }
 func (s *Server) Close() error {
 	s.BeginShutdown()
 	s.player.Close()
@@ -129,10 +147,6 @@ func (s *Server) home(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) page(name string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet {
-			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-			return
-		}
 		data, err := assets.ReadFile(name)
 		if err != nil {
 			http.Error(w, "page unavailable", http.StatusInternalServerError)
@@ -144,32 +158,28 @@ func (s *Server) page(name string) http.HandlerFunc {
 }
 
 func (s *Server) catalog(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
 	page := parsePage(r.URL.Query().Get("page"))
 	query := strings.TrimSpace(r.URL.Query().Get("q"))
 	artist := r.URL.Query().Get("artist")
 	genre := r.URL.Query().Get("genre")
 	tracks, total, err := s.repo.Search(r.Context(), query, artist, genre, pageSize, (page-1)*pageSize)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		internalError(w, r, err)
 		return
 	}
 	artists, err := s.repo.Facets(r.Context(), "artist")
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		internalError(w, r, err)
 		return
 	}
 	genres, err := s.repo.Facets(r.Context(), "genre")
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		internalError(w, r, err)
 		return
 	}
 	count, err := s.repo.Count(r.Context())
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		internalError(w, r, err)
 		return
 	}
 	pages := (total + pageSize - 1) / pageSize
@@ -181,13 +191,9 @@ func (s *Server) catalog(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) directory(kind string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet {
-			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-			return
-		}
 		items, err := s.repo.Facets(r.Context(), kind)
 		if err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
+			internalError(w, r, err)
 			return
 		}
 		title := "Artistas"
@@ -200,23 +206,19 @@ func (s *Server) directory(kind string) http.HandlerFunc {
 }
 
 func (s *Server) admin(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
 	tracks, _, err := s.repo.Search(r.Context(), "", "", "", 1000, 0)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		internalError(w, r, err)
 		return
 	}
 	count, err := s.repo.Count(r.Context())
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		internalError(w, r, err)
 		return
 	}
 	delay, err := s.repo.TransitionDelay(r.Context())
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		internalError(w, r, err)
 		return
 	}
 	s.render(w, "templates/admin.html", AdminPage{Library: s.library, Tracks: tracks, Count: count, TransitionDelay: delay})
@@ -230,14 +232,6 @@ func (s *Server) render(w http.ResponseWriter, name string, data interface{}) {
 }
 
 func (s *Server) indexLibrary(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-	if !s.authorized(r) {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
-		return
-	}
 	var body struct{}
 	if !decodeJSON(w, r, &body) {
 		return
@@ -247,6 +241,7 @@ func (s *Server) indexLibrary(w http.ResponseWriter, r *http.Request) {
 		err = s.repo.Refresh(r.Context(), tracks)
 	}
 	if err != nil {
+		log.Printf("ERROR index library %s: %v", s.library, err)
 		writeJSON(w, http.StatusUnprocessableEntity, map[string]interface{}{"error": err.Error(), "report": report})
 		return
 	}
@@ -254,140 +249,71 @@ func (s *Server) indexLibrary(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) clearParty(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-	if !s.authorized(r) {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
-		return
-	}
 	var body struct{}
 	if !decodeJSON(w, r, &body) {
 		return
 	}
 	if err := s.player.ClearParty(r.Context()); err != nil {
-		http.Error(w, "No se pudo limpiar la cola y los mensajes", http.StatusInternalServerError)
+		fail(w, r, http.StatusInternalServerError, "No se pudo limpiar la cola y los mensajes", err)
 		return
 	}
 	writeJSON(w, http.StatusOK, s.player.State())
 }
 
-func (s *Server) transitionDelay(w http.ResponseWriter, r *http.Request) {
-	if !s.authorized(r) {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
+func (s *Server) getTransitionDelay(w http.ResponseWriter, r *http.Request) {
+	seconds, err := s.repo.TransitionDelay(r.Context())
+	if err != nil {
+		internalError(w, r, err)
 		return
 	}
-	switch r.Method {
-	case http.MethodGet:
-		seconds, err := s.repo.TransitionDelay(r.Context())
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
-		}
-		writeJSON(w, http.StatusOK, map[string]int{"seconds": seconds})
-	case http.MethodPost:
-		var body struct {
-			Seconds int `json:"seconds"`
-		}
-		if !decodeJSON(w, r, &body) {
-			return
-		}
-		if body.Seconds < 0 || body.Seconds > 120 {
-			http.Error(w, "El tiempo debe estar entre 0 y 120 segundos", http.StatusBadRequest)
-			return
-		}
-		if err := s.repo.SetTransitionDelay(r.Context(), body.Seconds); err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
-		}
-		writeJSON(w, http.StatusOK, map[string]int{"seconds": body.Seconds})
-	default:
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	writeJSON(w, http.StatusOK, map[string]int{"seconds": seconds})
+}
+
+func (s *Server) setTransitionDelay(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Seconds int `json:"seconds"`
 	}
+	if !decodeJSON(w, r, &body) {
+		return
+	}
+	if body.Seconds < 0 || body.Seconds > 120 {
+		http.Error(w, "El tiempo debe estar entre 0 y 120 segundos", http.StatusBadRequest)
+		return
+	}
+	if err := s.repo.SetTransitionDelay(r.Context(), body.Seconds); err != nil {
+		internalError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]int{"seconds": body.Seconds})
 }
 
 func (s *Server) authorized(r *http.Request) bool {
 	return s.adminToken != "" && r.Header.Get("X-Admin-Token") == s.adminToken
 }
 
-func (s *Server) media(w http.ResponseWriter, r *http.Request) {
-	parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
-	if len(parts) != 3 || parts[0] != "media" || (parts[2] != "cdg" && parts[2] != "mp3") {
-		http.NotFound(w, r)
-		return
-	}
-	id, err := strconv.ParseInt(parts[1], 10, 64)
-	if err != nil || id <= 0 {
-		http.NotFound(w, r)
-		return
-	}
-	track, err := s.repo.Get(r.Context(), id)
-	if err != nil {
-		http.NotFound(w, r)
-		return
-	}
-	serveMedia(w, r, parts[2], track.CDGPath, track.MP3Path)
-}
-
-func (s *Server) requestMedia(w http.ResponseWriter, r *http.Request) {
-	parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
-	if len(parts) != 3 || parts[0] != "request-media" || (parts[2] != "cdg" && parts[2] != "mp3") {
-		http.NotFound(w, r)
-		return
-	}
-	id, err := strconv.ParseInt(parts[1], 10, 64)
-	if err != nil || id <= 0 {
-		http.NotFound(w, r)
-		return
-	}
-	item, err := s.repo.Request(r.Context(), id)
-	if err != nil {
-		http.NotFound(w, r)
-		return
-	}
-	serveMedia(w, r, parts[2], item.CDGPath, item.MP3Path)
-}
-
-func serveMedia(w http.ResponseWriter, r *http.Request, kind, cdgPath, mp3Path string) {
-	file, contentType := cdgPath, "application/octet-stream"
-	if kind == "mp3" {
-		file, contentType = mp3Path, "audio/mpeg"
-	}
-	w.Header().Set("Content-Type", contentType)
-	http.ServeFile(w, r, file)
-}
-
 func (s *Server) stateHandler(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
 	writeJSON(w, http.StatusOK, s.player.State())
 }
 
-func (s *Server) profile(w http.ResponseWriter, r *http.Request) {
-	switch r.Method {
-	case http.MethodGet:
-		name, _ := profileName(r)
-		writeJSON(w, http.StatusOK, map[string]string{"name": name})
-	case http.MethodPost:
-		var body struct {
-			Name string `json:"name"`
-		}
-		if !decodeJSON(w, r, &body) {
-			return
-		}
-		body.Name = strings.TrimSpace(body.Name)
-		if len([]rune(body.Name)) < 1 || len([]rune(body.Name)) > 50 {
-			http.Error(w, "El nombre debe tener entre 1 y 50 caracteres", http.StatusBadRequest)
-			return
-		}
-		http.SetCookie(w, &http.Cookie{Name: "karaoke_name", Value: url.QueryEscape(body.Name), Path: "/", MaxAge: 31536000, HttpOnly: true, SameSite: http.SameSiteLaxMode})
-		writeJSON(w, http.StatusOK, map[string]string{"name": body.Name})
-	default:
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+func (s *Server) getProfile(w http.ResponseWriter, r *http.Request) {
+	name, _ := profileName(r)
+	writeJSON(w, http.StatusOK, map[string]string{"name": name})
+}
+
+func (s *Server) setProfile(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Name string `json:"name"`
 	}
+	if !decodeJSON(w, r, &body) {
+		return
+	}
+	body.Name = strings.TrimSpace(body.Name)
+	if n := runeLen(body.Name); n < 1 || n > 50 {
+		http.Error(w, "El nombre debe tener entre 1 y 50 caracteres", http.StatusBadRequest)
+		return
+	}
+	http.SetCookie(w, &http.Cookie{Name: "karaoke_name", Value: url.QueryEscape(body.Name), Path: "/", MaxAge: 31536000, HttpOnly: true, SameSite: http.SameSiteLaxMode})
+	writeJSON(w, http.StatusOK, map[string]string{"name": body.Name})
 }
 
 func profileName(r *http.Request) (string, bool) {
@@ -402,27 +328,28 @@ func profileName(r *http.Request) (string, bool) {
 	return strings.TrimSpace(name), true
 }
 
-func (s *Server) requests(w http.ResponseWriter, r *http.Request) {
-	if r.Method == http.MethodGet {
-		if !s.authorized(r) {
-			http.Error(w, "unauthorized", http.StatusUnauthorized)
-			return
-		}
-		items, err := s.repo.Requests(r.Context(), false)
-		if err != nil {
-			http.Error(w, err.Error(), 500)
-			return
-		}
-		writeJSON(w, http.StatusOK, items)
+func (s *Server) listRequests(w http.ResponseWriter, r *http.Request) {
+	items, err := s.repo.Requests(r.Context(), false)
+	if err != nil {
+		internalError(w, r, err)
 		return
 	}
-	if r.Method != http.MethodPost {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
+	writeJSON(w, http.StatusOK, items)
+}
+
+// visitorName returns the visitor's display name or writes a 400 response.
+func visitorName(w http.ResponseWriter, r *http.Request) (string, bool) {
 	name, ok := profileName(r)
 	if !ok || name == "" {
 		http.Error(w, "Primero indica tu nombre", http.StatusBadRequest)
+		return "", false
+	}
+	return name, true
+}
+
+func (s *Server) addRequest(w http.ResponseWriter, r *http.Request) {
+	name, ok := visitorName(w, r)
+	if !ok {
 		return
 	}
 	var body struct {
@@ -433,65 +360,64 @@ func (s *Server) requests(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	body.Message = strings.TrimSpace(body.Message)
-	if len([]rune(body.Message)) > 280 {
+	if runeLen(body.Message) > 280 {
 		http.Error(w, "El mensaje no puede exceder 280 caracteres", http.StatusBadRequest)
 		return
 	}
-	item, err := s.repo.Enqueue(r.Context(), body.TrackID, name, body.Message)
-	if err != nil {
+	item, err := s.repo.EnqueueWithLimit(r.Context(), body.TrackID, name, body.Message, s.maxPending)
+	switch {
+	case errors.Is(err, catalog.ErrRequestLimit):
+		http.Error(w, fmt.Sprintf("Ya tienes %d canciones en la cola. Espera a que se reproduzca alguna.", s.maxPending), http.StatusTooManyRequests)
+		return
+	case errors.Is(err, sql.ErrNoRows):
 		http.Error(w, "No se pudo agregar la canción", http.StatusBadRequest)
+		return
+	case err != nil:
+		fail(w, r, http.StatusInternalServerError, "No se pudo agregar la canción", err)
 		return
 	}
 	s.signal()
 	writeJSON(w, http.StatusCreated, item)
 }
 
-func (s *Server) greetings(w http.ResponseWriter, r *http.Request) {
-	switch r.Method {
-	case http.MethodGet:
-		items, err := s.repo.Greetings(r.Context())
-		if err != nil {
-			http.Error(w, err.Error(), 500)
-			return
-		}
-		writeJSON(w, http.StatusOK, items)
-	case http.MethodPost:
-		name, ok := profileName(r)
-		if !ok || name == "" {
-			http.Error(w, "Primero indica tu nombre", http.StatusBadRequest)
-			return
-		}
-		var body struct {
-			Message string `json:"message"`
-		}
-		if !decodeJSON(w, r, &body) {
-			return
-		}
-		body.Message = strings.TrimSpace(body.Message)
-		if len([]rune(body.Message)) < 1 || len([]rune(body.Message)) > 280 {
-			http.Error(w, "El saludo debe tener entre 1 y 280 caracteres", http.StatusBadRequest)
-			return
-		}
-		item, err := s.repo.AddGreeting(r.Context(), name, body.Message)
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
-		}
-		s.signal()
-		writeJSON(w, http.StatusCreated, item)
-	default:
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+func (s *Server) listGreetings(w http.ResponseWriter, r *http.Request) {
+	items, err := s.repo.Greetings(r.Context())
+	if err != nil {
+		internalError(w, r, err)
+		return
 	}
+	writeJSON(w, http.StatusOK, items)
+}
+
+func (s *Server) addGreeting(w http.ResponseWriter, r *http.Request) {
+	name, ok := visitorName(w, r)
+	if !ok {
+		return
+	}
+	var body struct {
+		Message string `json:"message"`
+	}
+	if !decodeJSON(w, r, &body) {
+		return
+	}
+	body.Message = strings.TrimSpace(body.Message)
+	if n := runeLen(body.Message); n < 1 || n > 280 {
+		http.Error(w, "El saludo debe tener entre 1 y 280 caracteres", http.StatusBadRequest)
+		return
+	}
+	item, err := s.repo.AddGreeting(r.Context(), name, body.Message)
+	if err != nil {
+		internalError(w, r, err)
+		return
+	}
+	s.signal()
+	writeJSON(w, http.StatusCreated, item)
 }
 
 func (s *Server) tickerGreetings(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
 	items, err := s.repo.TickerGreetings(r.Context())
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		internalError(w, r, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, items)
@@ -547,14 +473,6 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) control(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-	if !s.authorized(r) {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
-		return
-	}
 	var request struct {
 		Action    string `json:"action"`
 		TrackID   int64  `json:"trackId"`
@@ -573,6 +491,10 @@ func (s *Server) control(w http.ResponseWriter, r *http.Request) {
 			status = http.StatusConflict
 		case errors.Is(err, errInvalidPlayerAction):
 			status = http.StatusBadRequest
+		}
+		if status == http.StatusInternalServerError {
+			internalError(w, r, err)
+			return
 		}
 		http.Error(w, err.Error(), status)
 		return
