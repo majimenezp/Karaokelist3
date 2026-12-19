@@ -7,7 +7,7 @@ the same playback state.
 
 ## Run from source
 
-Requires Go 1.26 or newer. The SQLite driver is pure Go; no C compiler or system
+Requires Go 1.27.5 or newer. The SQLite driver is pure Go; no C compiler or system
 SQLite installation is needed.
 
 ```bash
