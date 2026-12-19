@@ -18,6 +18,7 @@ var (
 	errNoPausedTrack       = errors.New("no paused song to resume")
 	errDurationUnknown     = errors.New("track duration is unavailable")
 	errInvalidPlayerAction = errors.New("unknown action")
+	errTrackUnplayable     = errors.New("track needs conversion to MP4")
 	errRequestNotRemovable = errors.New("only queued songs can be removed")
 )
 
@@ -26,6 +27,7 @@ type playerState struct {
 	TrackID        int64   `json:"trackId"`
 	Title          string  `json:"title"`
 	Artist         string  `json:"artist"`
+	Kind           string  `json:"kind"`
 	Requester      string  `json:"requester"`
 	Message        string  `json:"message"`
 	RequestID      int64   `json:"requestId"`
@@ -153,6 +155,9 @@ func (p *playerController) controlLocked(ctx context.Context, action string, tra
 			if err != nil {
 				return playerState{}, errTrackNotFound
 			}
+			if !track.Playable {
+				return playerState{}, errTrackUnplayable
+			}
 			if track.DurationSeconds <= 0 {
 				return playerState{}, errDurationUnknown
 			}
@@ -161,7 +166,7 @@ func (p *playerController) controlLocked(ctx context.Context, action string, tra
 					return playerState{}, err
 				}
 			}
-			p.state = playerState{Status: "playing", TrackID: track.ID, Title: track.Title, Artist: track.Artist, Duration: track.DurationSeconds, StartedAt: now.UnixMilli()}
+			p.state = playerState{Status: "playing", TrackID: track.ID, Kind: track.Kind, Title: track.Title, Artist: track.Artist, Duration: track.DurationSeconds, StartedAt: now.UnixMilli()}
 			return p.state, nil
 		}
 		if p.state.Status == "paused" && p.state.TrackID > 0 {
@@ -253,7 +258,7 @@ func (p *playerController) validateRequest(ctx context.Context, item catalog.Req
 	}
 	duration := item.DurationSeconds
 	if duration <= 0 {
-		measured, err := catalog.CDGDuration(item.CDGPath)
+		measured, err := catalog.MediaDuration(item.Kind, item.CDGPath)
 		if os.IsNotExist(err) {
 			return skip(errTrackNotFound)
 		}
@@ -281,7 +286,7 @@ func (p *playerController) startRequestLocked(ctx context.Context, item catalog.
 	if err := p.repo.SetRequestStatus(ctx, item.ID, catalog.RequestPlaying); err != nil {
 		return err
 	}
-	p.state = playerState{Status: "playing", TrackID: item.TrackID, Title: item.Title, Artist: item.Artist, Requester: item.Requester, Message: item.Message, RequestID: item.ID, MediaRequestID: item.ID, Duration: duration, StartedAt: now.UnixMilli()}
+	p.state = playerState{Status: "playing", TrackID: item.TrackID, Kind: item.Kind, Title: item.Title, Artist: item.Artist, Requester: item.Requester, Message: item.Message, RequestID: item.ID, MediaRequestID: item.ID, Duration: duration, StartedAt: now.UnixMilli()}
 	return nil
 }
 

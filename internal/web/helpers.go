@@ -3,6 +3,7 @@ package web
 import (
 	"log"
 	"net/http"
+	"path/filepath"
 	"strconv"
 	"strings"
 )
@@ -54,11 +55,11 @@ func withRecover(next http.Handler) http.Handler {
 	})
 }
 
-// mediaHandler serves /<prefix>/<id>/(cdg|mp3). lookup returns the file paths for an id.
+// mediaHandler serves /<prefix>/<id>/(cdg|mp3|video). lookup returns the file paths for an id.
 func mediaHandler(prefix string, lookup func(r *http.Request, id int64) (cdgPath, mp3Path string, err error)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
-		if len(parts) != 3 || parts[0] != prefix || (parts[2] != "cdg" && parts[2] != "mp3") {
+		if len(parts) != 3 || parts[0] != prefix || (parts[2] != "cdg" && parts[2] != "mp3" && parts[2] != "video") {
 			http.NotFound(w, r)
 			return
 		}
@@ -73,8 +74,14 @@ func mediaHandler(prefix string, lookup func(r *http.Request, id int64) (cdgPath
 			return
 		}
 		file, contentType := cdgPath, "application/octet-stream"
-		if parts[2] == "mp3" {
+		switch parts[2] {
+		case "mp3":
 			file, contentType = mp3Path, "audio/mpeg"
+		case "video":
+			contentType = "video/mp4"
+			if !strings.EqualFold(filepath.Ext(file), ".mp4") {
+				contentType = "application/octet-stream"
+			}
 		}
 		w.Header().Set("Content-Type", contentType)
 		http.ServeFile(w, r, file)

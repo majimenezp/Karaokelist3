@@ -8,3 +8,16 @@
 .letter-index{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 16px}
 .letter-index a{min-width:36px;padding:7px 10px;text-align:center;border:1px solid var(--line);border-radius:10px;background:var(--panel);color:var(--text);font-weight:700}
 .letter-index a.active{background:#6c63ff;border-color:#6c63ff;color:#fff}
+.kind-badge{padding:2px 8px;border-radius:99px;font-size:.7rem;font-weight:800;letter-spacing:.04em;border:1px solid transparent}
+.kind-badge.cdg{background:#292750;color:#b8b2ff}
+.kind-badge.video{background:#11413b;color:#4fe3cf}
+.kind-badge.unconfirmed{background:transparent;color:#f2c14e;border:1px dashed #f2c14e}
+.kind-badge.convert{background:#3a2a12;color:#f2a24e}
+.track-card.video .track-icon{background:#11413b;color:#4fe3cf}
+.kind-filter{display:inline-flex;gap:6px;margin-right:12px}
+.kind-filter a{padding:4px 11px;border-radius:99px;border:1px solid var(--line);color:var(--muted);font-size:.82rem}
+.kind-filter a.active{background:#302d59;color:#fff;border-color:#6c63ff}
+.canvas-area video{max-width:100%;max-height:100%;width:100%;height:100%;object-fit:contain;background:#000}
+.canvas-area video[hidden]{display:none}
+button[disabled]{opacity:.45;cursor:not-allowed}
+.canvas-area canvas[hidden]{display:none}

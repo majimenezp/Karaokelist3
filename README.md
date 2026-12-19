@@ -99,6 +99,35 @@ timeouts. It omits a write timeout so long-lived Server-Sent Events connections
 remain usable; graceful shutdown stops the player clock and closes active HTTP
 requests.
 
+## Video karaoke
+
+Besides CDG+MP3 pairs, the indexer picks up `.mp4`, `.avi`, `.wmv`, `.mpg` and
+`.mpeg` files as video tracks.
+
+- **Karaoke or not.** A video is "confirmed" when its path contains `karaoke`,
+  `con letra`, `instrumental`, `sing along` or `singalong`. The first folder
+  under the library root is ignored, because it names a whole collection. Other
+  videos are still indexed and shown with a dashed “¿Karaoke?” badge: they may
+  be plain music videos.
+- **Playable formats.** Browsers play MP4 with H.264/AAC. AVI, WMV and MPG are
+  indexed with a “Convertir a MP4” badge and cannot be requested until you
+  convert them. Some old MP4 files use MPEG-4 Part 2 video; the projector shows
+  an error for those and you can skip them from Admin.
+- **Duration** is read from the MP4/AVI header. The server clock drives the
+  video like it drives CDG: pause, resume, stop, skip, next and removing songs
+  from Admin all act on the projector video.
+- **Where it plays.** Only `/projector` shows the video, with sound. `/lyrics`
+  says that the song is a video.
+- **Catalog.** Cards show a `CDG` (purple) or `VIDEO` (teal) badge. The
+  “Todo / CDG / Video” filter and `?kind=video` limit the list.
+- **Reindex after converting.** If an `.mp4` sits next to a convertible file with
+  the same name, the MP4 wins.
+
+Convert old formats with `scripts/convert-videos.sh [--dry-run]
+[--delete-original] <library-dir>` (needs `ffmpeg`). It writes H.264/AAC MP4
+files next to the originals. `--delete-original` removes an original only after
+the MP4 duration matches within 2 seconds. Then run Index again from Admin.
+
 ## Player display
 
 CD+G graphics are 288×192 pixels (3:2). The projector scales the image to the
