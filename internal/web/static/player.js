@@ -178,9 +178,12 @@ if (renderer) {
   requestAnimationFrame(frame);
 }
 
-const events = new EventSource('/api/events');
-events.onmessage = event => applyState(JSON.parse(event.data));
-events.onerror = () => { if (statusNode) statusNode.textContent = 'Reconectando…'; };
+if (statusNode) {
+  const events = new EventSource('/api/events');
+  events.onmessage = event => applyState(JSON.parse(event.data));
+  events.onerror = () => { statusNode.textContent = 'Reconectando…'; };
+  addEventListener('pagehide', () => events.close());
+}
 
 const enableAudio = document.querySelector('#enable-audio');
 if (enableAudio) {
