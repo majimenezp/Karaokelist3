@@ -403,6 +403,20 @@ func (r *Repository) SetRequestStatus(ctx context.Context, id int64, status stri
 	return err
 }
 
+// RemoveQueuedRequest deletes a request that has not started. Its dedication is removed with it.
+func (r *Repository) RemoveQueuedRequest(ctx context.Context, id int64) error {
+	result, err := r.db.ExecContext(ctx, `DELETE FROM song_requests WHERE id=? AND status=?`, id, RequestQueued)
+	if err != nil {
+		return err
+	}
+	if n, err := result.RowsAffected(); err != nil {
+		return err
+	} else if n == 0 {
+		return sql.ErrNoRows
+	}
+	return nil
+}
+
 func (r *Repository) AddGreeting(ctx context.Context, name, message string) (Greeting, error) {
 	now := time.Now().UTC().Format(time.RFC3339)
 	result, err := r.db.ExecContext(ctx, `INSERT INTO greetings(name,message,created_at) VALUES(?,?,?)`, name, message, now)

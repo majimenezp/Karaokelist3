@@ -53,7 +53,8 @@ Open these routes from a browser on the server or local network:
 - `/artists`: artist index, including tracks without an identified artist.
 - `/genres`: genre index. MP3 files without genre tags appear under “Sin género”.
 - `/admin`: index the configured library, control playback, and clear the active
-  queue, dedications, and greetings with the admin token.
+  queue, dedications, and greetings with the admin token. Queued songs have a
+  “Quitar” button to remove them from the queue.
 - `/greetings`: send standalone greetings and browse recent messages.
 - `/projector`: CD+G + MP3 output; enable audio on this page, then use Admin.
 - `/lyrics`: silent synchronized view for phones and other clients.
