@@ -314,3 +314,50 @@ func TestDecodeJSONRejectsOversizedBody(t *testing.T) {
 		t.Fatalf("status = %d, want %d", w.Code, http.StatusRequestEntityTooLarge)
 	}
 }
+
+func TestRemoveQueuedRequest(t *testing.T) {
+	repo, p, track, first := playerFixture(t)
+	ctx := context.Background()
+	second, err := repo.Enqueue(ctx, track.ID, "Other", "hi")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.Control(ctx, "play", 0, first.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.Control(ctx, "remove", 0, first.ID); !errors.Is(err, errRequestNotRemovable) {
+		t.Fatalf("remove playing request error = %v, want errRequestNotRemovable", err)
+	}
+	if _, err := p.Control(ctx, "remove", 0, second.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.Request(ctx, second.ID); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("removed request still exists: %v", err)
+	}
+	if _, err := p.Control(ctx, "remove", 0, second.ID); !errors.Is(err, errRequestNotRemovable) {
+		t.Fatalf("second remove error = %v, want errRequestNotRemovable", err)
+	}
+	if _, err := p.Control(ctx, "remove", 0, 0); !errors.Is(err, errRequestNotFound) {
+		t.Fatalf("remove without id error = %v, want errRequestNotFound", err)
+	}
+}
+
+func TestRemoveAnnouncedRequestPicksNext(t *testing.T) {
+	repo, p, track, first := playerFixture(t)
+	ctx := context.Background()
+	second, _ := repo.Enqueue(ctx, track.ID, "Second", "")
+	third, _ := repo.Enqueue(ctx, track.ID, "Third", "")
+	p.mu.Lock()
+	p.state = playerState{Status: "announcing", NextRequestID: first.ID, NextRequester: "Singer"}
+	p.mu.Unlock()
+	state, err := p.Control(ctx, "remove", 0, first.ID)
+	if err != nil || state.NextRequestID != second.ID || state.NextRequester != "Second" {
+		t.Fatalf("after removing announced request: %+v, %v", state, err)
+	}
+	if state, err = p.Control(ctx, "remove", 0, second.ID); err != nil || state.NextRequestID != third.ID {
+		t.Fatalf("after removing second: %+v, %v", state, err)
+	}
+	if state, err = p.Control(ctx, "remove", 0, third.ID); err != nil || state.Status != "ended" || state.NextRequestID != 0 {
+		t.Fatalf("after removing last announced request: %+v, %v", state, err)
+	}
+}
