@@ -3,6 +3,7 @@ package catalog
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"os"
 	"strconv"
@@ -271,15 +272,29 @@ func (r *Repository) Search(ctx context.Context, query, artist, genre string, li
 	return results, total, rows.Err()
 }
 
-func (r *Repository) Facets(ctx context.Context, kind string) ([]Facet, error) {
-	column := ""
+func facetColumn(kind string) (string, error) {
 	switch kind {
-	case "artist":
-		column = "artist"
-	case "genre":
-		column = "genre"
-	default:
-		return nil, fmt.Errorf("unsupported facet %q", kind)
+	case "artist", "genre":
+		return kind, nil
+	}
+	return "", fmt.Errorf("unsupported facet %q", kind)
+}
+
+// FacetCount returns the number of distinct entries Facets would list.
+func (r *Repository) FacetCount(ctx context.Context, kind string) (int, error) {
+	column, err := facetColumn(kind)
+	if err != nil {
+		return 0, err
+	}
+	var count int
+	err = r.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM (SELECT 1 FROM tracks GROUP BY `+column+`)`).Scan(&count)
+	return count, err
+}
+
+func (r *Repository) Facets(ctx context.Context, kind string) ([]Facet, error) {
+	column, err := facetColumn(kind)
+	if err != nil {
+		return nil, err
 	}
 	rows, err := r.db.QueryContext(ctx, `SELECT `+column+`,COUNT(*) FROM tracks GROUP BY `+column+` ORDER BY `+column+` COLLATE NOCASE`)
 	if err != nil {
@@ -311,18 +326,45 @@ func (r *Repository) Get(ctx context.Context, id int64) (Track, error) {
 	return t, err
 }
 
+var ErrRequestLimit = errors.New("pending request limit reached")
+
 func (r *Repository) Enqueue(ctx context.Context, trackID int64, requester, message string) (Request, error) {
-	track, err := r.Get(ctx, trackID)
+	return r.EnqueueWithLimit(ctx, trackID, requester, message, 0)
+}
+
+// EnqueueWithLimit adds a request unless requester already has maxPending
+// queued or playing requests. A maxPending of 0 or less means no limit.
+func (r *Repository) EnqueueWithLimit(ctx context.Context, trackID int64, requester, message string, maxPending int) (Request, error) {
+	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
 		return Request{}, err
 	}
+	defer tx.Rollback()
+	var track Track
+	err = tx.QueryRowContext(ctx, `SELECT id,title,artist,duration_seconds,cdg_path,mp3_path FROM tracks WHERE id=?`, trackID).
+		Scan(&track.ID, &track.Title, &track.Artist, &track.DurationSeconds, &track.CDGPath, &track.MP3Path)
+	if err != nil {
+		return Request{}, err
+	}
+	if maxPending > 0 {
+		var pending int
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM song_requests WHERE requester=? COLLATE NOCASE AND status IN (?,?)`, requester, RequestQueued, RequestPlaying).Scan(&pending); err != nil {
+			return Request{}, err
+		}
+		if pending >= maxPending {
+			return Request{}, ErrRequestLimit
+		}
+	}
 	now := time.Now().UTC().Format(time.RFC3339)
-	result, err := r.db.ExecContext(ctx, `INSERT INTO song_requests(track_id,title,artist,requester,message,status,requested_at,duration_seconds,cdg_path,mp3_path) VALUES(?,?,?,?,?,?,?,?,?,?)`, track.ID, track.Title, track.Artist, requester, message, RequestQueued, now, track.DurationSeconds, track.CDGPath, track.MP3Path)
+	result, err := tx.ExecContext(ctx, `INSERT INTO song_requests(track_id,title,artist,requester,message,status,requested_at,duration_seconds,cdg_path,mp3_path) VALUES(?,?,?,?,?,?,?,?,?,?)`, track.ID, track.Title, track.Artist, requester, message, RequestQueued, now, track.DurationSeconds, track.CDGPath, track.MP3Path)
 	if err != nil {
 		return Request{}, err
 	}
 	id, err := result.LastInsertId()
 	if err != nil {
+		return Request{}, err
+	}
+	if err := tx.Commit(); err != nil {
 		return Request{}, err
 	}
 	return Request{ID: id, TrackID: track.ID, Title: track.Title, Artist: track.Artist, Requester: requester, Message: message, Status: RequestQueued, RequestedAt: now, DurationSeconds: track.DurationSeconds, MP3Path: track.MP3Path, CDGPath: track.CDGPath}, nil
@@ -373,6 +415,20 @@ func (r *Repository) NextRequest(ctx context.Context) (Request, error) {
 func (r *Repository) SetRequestStatus(ctx context.Context, id int64, status string) error {
 	_, err := r.db.ExecContext(ctx, `UPDATE song_requests SET status=? WHERE id=?`, status, id)
 	return err
+}
+
+// RemoveQueuedRequest deletes a request that has not started. Its dedication is removed with it.
+func (r *Repository) RemoveQueuedRequest(ctx context.Context, id int64) error {
+	result, err := r.db.ExecContext(ctx, `DELETE FROM song_requests WHERE id=? AND status=?`, id, RequestQueued)
+	if err != nil {
+		return err
+	}
+	if n, err := result.RowsAffected(); err != nil {
+		return err
+	} else if n == 0 {
+		return sql.ErrNoRows
+	}
+	return nil
 }
 
 func (r *Repository) AddGreeting(ctx context.Context, name, message string) (Greeting, error) {

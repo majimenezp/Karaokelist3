@@ -1,0 +1,8 @@
+{
+  "listen": ":8080",
+  "library": "/mnt/data/karaoke",
+  "db": "/var/lib/karaokelist/catalog.sqlite",
+  "admin_token": "choose-a-local-admin-token",
+  "max_pending_requests": 5,
+  "log_file": "/var/log/karaokelist/error.log"
+}

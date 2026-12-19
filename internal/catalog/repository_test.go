@@ -2,6 +2,7 @@ package catalog
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 	"testing"
 )
@@ -90,5 +91,37 @@ func TestRefreshKeepsIdentityWhenCDGCaseIsRenamed(t *testing.T) {
 	}
 	if snapshot.CDGPath != original.CDGPath || snapshot.MP3Path != original.MP3Path {
 		t.Fatalf("request snapshot changed on catalog path rename: %+v", snapshot)
+	}
+}
+
+func TestEnqueueWithLimit(t *testing.T) {
+	ctx := context.Background()
+	repo, err := Open(filepath.Join(t.TempDir(), "catalog.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer repo.Close()
+	if err := repo.Refresh(ctx, []Track{{Title: "Song", CDGPath: "/a.cdg", MP3Path: "/a.mp3"}}); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 2; i++ {
+		if _, err := repo.EnqueueWithLimit(ctx, 1, "Ana", "", 2); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := repo.EnqueueWithLimit(ctx, 1, "ana", "", 2); !errors.Is(err, ErrRequestLimit) {
+		t.Fatalf("third request error = %v, want ErrRequestLimit", err)
+	}
+	if _, err := repo.EnqueueWithLimit(ctx, 1, "Luis", "", 2); err != nil {
+		t.Fatalf("other user blocked: %v", err)
+	}
+	if err := repo.SetRequestStatus(ctx, 1, RequestDone); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.EnqueueWithLimit(ctx, 1, "Ana", "", 2); err != nil {
+		t.Fatalf("slot not freed after song finished: %v", err)
+	}
+	if _, err := repo.EnqueueWithLimit(ctx, 1, "Ana", "", 0); err != nil {
+		t.Fatalf("limit 0 must be unlimited: %v", err)
 	}
 }
