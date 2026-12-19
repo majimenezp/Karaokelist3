@@ -18,6 +18,7 @@ var (
 	errNoPausedTrack       = errors.New("no paused song to resume")
 	errDurationUnknown     = errors.New("track duration is unavailable")
 	errInvalidPlayerAction = errors.New("unknown action")
+	errRequestNotRemovable = errors.New("only queued songs can be removed")
 )
 
 type playerState struct {
@@ -201,6 +202,22 @@ func (p *playerController) controlLocked(ctx context.Context, action string, tra
 			return playerState{}, err
 		}
 		return p.state, nil
+	case "remove":
+		if requestID <= 0 {
+			return playerState{}, errRequestNotFound
+		}
+		if err := p.repo.RemoveQueuedRequest(ctx, requestID); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return playerState{}, errRequestNotRemovable
+			}
+			return playerState{}, err
+		}
+		if p.state.NextRequestID == requestID && (p.state.Status == "announcing" || p.state.Status == "announcement-paused") {
+			if err := p.reannounceLocked(ctx); err != nil {
+				return playerState{}, err
+			}
+		}
+		return p.state, nil
 	case "stop":
 		if p.state.RequestID > 0 && (p.state.Status == "playing" || p.state.Status == "paused") {
 			if err := p.repo.SetRequestStatus(ctx, p.state.RequestID, catalog.RequestQueued); err != nil {
@@ -377,6 +394,23 @@ func (p *playerController) announceNextLocked(now time.Time) bool {
 			return p.endLocked()
 		}
 	}
+}
+
+// reannounceLocked replaces the announced next song after it was removed from the queue.
+func (p *playerController) reannounceLocked(ctx context.Context) error {
+	item, err := p.nextPlayableLocked(ctx)
+	if errors.Is(err, sql.ErrNoRows) {
+		p.endLocked()
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	p.state.NextRequestID = item.ID
+	p.state.NextTitle = item.Title
+	p.state.NextArtist = item.Artist
+	p.state.NextRequester = item.Requester
+	return nil
 }
 
 func (p *playerController) endLocked() bool {

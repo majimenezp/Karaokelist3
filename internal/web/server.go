@@ -487,7 +487,7 @@ func (s *Server) control(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case errors.Is(err, errTrackNotFound), errors.Is(err, errRequestNotFound):
 			status = http.StatusNotFound
-		case errors.Is(err, errNoPausedTrack), errors.Is(err, errDurationUnknown):
+		case errors.Is(err, errNoPausedTrack), errors.Is(err, errDurationUnknown), errors.Is(err, errRequestNotRemovable):
 			status = http.StatusConflict
 		case errors.Is(err, errInvalidPlayerAction):
 			status = http.StatusBadRequest
