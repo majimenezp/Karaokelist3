@@ -2,12 +2,15 @@ package web
 
 import (
 	"bytes"
+	"context"
 	"log"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"strings"
 	"testing"
+
+	"github.com/majimenezp/Karaokelist3/internal/catalog"
 )
 
 func TestRequestLimitReturns429(t *testing.T) {
@@ -97,5 +100,40 @@ func TestInternalErrorsAreLoggedNotExposed(t *testing.T) {
 	}
 	if !strings.Contains(buf.String(), "ERROR GET /api/greetings") {
 		t.Fatalf("error not logged: %q", buf.String())
+	}
+}
+
+func TestArtistsIndexIsFilteredByLetter(t *testing.T) {
+	repo, _, _, _ := playerFixture(t)
+	tracks := []catalog.Track{
+		{Title: "t1", Artist: "Álvaro", CDGPath: "/1.cdg", MP3Path: "/1.mp3"},
+		{Title: "t2", Artist: "Abba", CDGPath: "/2.cdg", MP3Path: "/2.mp3"},
+		{Title: "t3", Artist: "Beto", CDGPath: "/3.cdg", MP3Path: "/3.mp3"},
+		{Title: "t4", Artist: "50 Cent", CDGPath: "/4.cdg", MP3Path: "/4.mp3"},
+		{Title: "t5", CDGPath: "/5.cdg", MP3Path: "/5.mp3"},
+	}
+	if err := repo.Refresh(context.Background(), tracks); err != nil {
+		t.Fatal(err)
+	}
+	server := New(repo, nil, "", "token")
+	defer server.Close()
+	get := func(path string) string {
+		w := httptest.NewRecorder()
+		server.ServeHTTP(w, httptest.NewRequest(http.MethodGet, path, nil))
+		if w.Code != http.StatusOK {
+			t.Fatalf("%s status %d", path, w.Code)
+		}
+		return w.Body.String()
+	}
+	body := get("/artists?letter=a")
+	if !strings.Contains(body, "Abba") || !strings.Contains(body, "Álvaro") || strings.Contains(body, "Beto") {
+		t.Fatalf("letter A page wrong: %s", body)
+	}
+	body = get("/artists?letter=%23")
+	if !strings.Contains(body, "50 Cent") || !strings.Contains(body, "Sin artista") || strings.Contains(body, "Abba") {
+		t.Fatalf("letter # page wrong")
+	}
+	if body = get("/artists"); !strings.Contains(body, "Abba") || strings.Contains(body, "Beto") {
+		t.Fatalf("default page should show first letter only")
 	}
 }
