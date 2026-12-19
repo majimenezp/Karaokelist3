@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"flag"
+	"fmt"
 	"log"
 	"net/http"
 	"os"
@@ -14,7 +15,9 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/majimenezp/Karaokelist3/internal/applog"
 	"github.com/majimenezp/Karaokelist3/internal/catalog"
+	"github.com/majimenezp/Karaokelist3/internal/config"
 	"github.com/majimenezp/Karaokelist3/internal/indexer"
 	"github.com/majimenezp/Karaokelist3/internal/web"
 )
@@ -24,34 +27,40 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	defaultDB := filepath.Join(configDir, "KaraokeList", "catalog.sqlite")
-	listen := flag.String("listen", ":8080", "HTTP listen address")
-	library := flag.String("library", os.Getenv("KARAOKE_LIBRARY"), "Root directory containing CDG+MP3 pairs")
-	dbPath := flag.String("db", defaultDB, "SQLite catalog path")
-	adminToken := flag.String("admin-token", os.Getenv("KARAOKE_ADMIN_TOKEN"), "Admin token; generated if omitted")
-	flag.Parse()
-	if *library == "" {
-		log.Fatal("provide -library or set KARAOKE_LIBRARY")
+	cfg, err := config.Resolve(os.Args[1:], configDir, os.Stderr)
+	if errors.Is(err, flag.ErrHelp) {
+		return
 	}
-	if *adminToken == "" {
-		*adminToken, err = newToken()
+	if err != nil {
+		log.Fatal(err)
+	}
+	closeLog, err := applog.Setup(cfg.LogFile)
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer closeLog()
+	if cfg.Library == "" {
+		log.Fatal("provide -library, KARAOKE_LIBRARY, or \"library\" in the config file")
+	}
+	if cfg.AdminToken == "" {
+		cfg.AdminToken, err = newToken()
 		if err != nil {
 			log.Fatal(err)
 		}
-		log.Printf("Admin token: %s", *adminToken)
+		fmt.Fprintf(os.Stderr, "Admin token: %s\n", cfg.AdminToken)
 	}
-	if err := os.MkdirAll(filepath.Dir(*dbPath), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(cfg.DB), 0o755); err != nil {
 		log.Fatal(err)
 	}
 
-	repo, err := catalog.Open(*dbPath)
+	repo, err := catalog.Open(cfg.DB)
 	if err != nil {
 		log.Fatal(err)
 	}
 	index := indexer.New()
-	handler := web.New(repo, index, *library, *adminToken)
+	handler := web.New(repo, index, cfg.Library, cfg.AdminToken, web.WithMaxPendingRequests(cfg.MaxPendingRequests))
 	server := &http.Server{
-		Addr:              *listen,
+		Addr:              cfg.Listen,
 		Handler:           handler,
 		ReadTimeout:       15 * time.Second,
 		ReadHeaderTimeout: 5 * time.Second,
@@ -62,7 +71,7 @@ func main() {
 	defer signal.Stop(shutdown)
 	serveResult := make(chan error, 1)
 	go func() { serveResult <- server.ListenAndServe() }()
-	log.Printf("KaraokeList listening on %s; library %s", *listen, *library)
+	log.Printf("KaraokeList listening on %s; library %s", cfg.Listen, cfg.Library)
 	log.Printf("Web: /catalog | /artists | /genres | /greetings | /admin | /projector | /lyrics")
 
 	var serveErr error

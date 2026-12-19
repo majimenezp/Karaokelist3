@@ -17,8 +17,35 @@ go run . \
   -admin-token 'choose-a-local-admin-token'
 ```
 
-The database defaults to the operating system's user config directory under
-`KaraokeList/catalog.sqlite`; override it with `-db`.
+## Configuration
+
+Settings come from, in increasing priority: built-in defaults, a JSON config
+file, the `KARAOKE_LIBRARY` / `KARAOKE_ADMIN_TOKEN` environment variables, and
+command-line flags. A flag always overrides the file.
+
+The file is read from `-config <path>`, or from
+`<user config dir>/KaraokeList/config.json` if that exists. See
+`config.example.json`. Unknown keys are rejected.
+
+| Config key | Flag | Default |
+| --- | --- | --- |
+| `listen` | `-listen` | `:8080` |
+| `library` | `-library` | none (required) |
+| `db` | `-db` | `<user config dir>/KaraokeList/catalog.sqlite` |
+| `admin_token` | `-admin-token` | generated and printed to stderr |
+| `max_pending_requests` | `-max-pending` | `5` (`0` = unlimited) |
+| `log_file` | `-log-file` | `<user config dir>/KaraokeList/error.log` |
+
+`max_pending_requests` is the number of songs one visitor name can have queued
+or playing at the same time. Another request gets HTTP 429 until one of them
+finishes or is skipped. Names are compared without case.
+
+Errors and panics are appended to `log_file` (and to stderr). Clients only see a
+generic message; the cause is in the log. The generated admin token is never
+written to the log file. The log file is not rotated; use `logrotate` or
+similar.
+
+CSS and JS assets are minified once at startup and served from memory.
 
 Open these routes from a browser on the server or local network:
 
@@ -32,7 +59,7 @@ Open these routes from a browser on the server or local network:
 - `/lyrics`: silent synchronized view for phones and other clients.
 
 The server generates an admin token at startup if `-admin-token` is omitted and
-prints it to the server log. Use an explicit token or `KARAOKE_ADMIN_TOKEN` for
+prints it to stderr. Use an explicit token or `KARAOKE_ADMIN_TOKEN` for
 repeatable local configuration. The app serves plain HTTP; use it only on a
 trusted LAN until TLS/authentication is added.
 
