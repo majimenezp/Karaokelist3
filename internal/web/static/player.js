@@ -98,6 +98,7 @@ class CdgRenderer {
 const role = document.body.dataset.role;
 const statusNode = document.querySelector('#player-status');
 const audio = document.querySelector('#audio');
+const videoEl = document.querySelector('#video');
 const canvas = document.querySelector('#cdg');
 const renderer = canvas ? new CdgRenderer(canvas) : null;
 let state = { status: 'stopped', trackId: 0, offset: 0, serverNow: Date.now() };
@@ -117,16 +118,26 @@ function applyState(next) {
   if (statusNode) statusNode.textContent = state.status === 'announcing' || state.status === 'announcement-paused'
     ? `Sigue ${state.nextRequester}: ${state.nextTitle} · ${state.status === 'announcing' ? `${state.countdown}s` : 'en pausa'}`
     : `${state.status} · ${formatTime(state.offset)}`;
-  if (renderer && trackChanged) renderer.setTrack(state.trackId,state.mediaRequestId||0);
+  const isVideo = state.kind === 'video';
+  if (renderer && trackChanged) renderer.setTrack(isVideo ? 0 : state.trackId, state.mediaRequestId || 0);
 
   if (trackChanged) {
     const title = document.querySelector('#song-title');
     if (title) title.textContent = state.title || 'KaraokeList · Proyector';
     const artist = document.querySelector('#song-artist');
     if (artist) artist.textContent = state.artist || '';
+    if (role === 'lyrics') showMessage(isVideo ? 'Este es un video: se reproduce solo en el proyector.' : 'Esta pantalla sigue la letra en silencio.');
     if (role === 'projector' && audio && state.trackId) {
-      audio.src = state.mediaRequestId?`/request-media/${state.mediaRequestId}/mp3`:`/media/${state.trackId}/mp3`;
-      audio.load();
+      const base = state.mediaRequestId ? `/request-media/${state.mediaRequestId}` : `/media/${state.trackId}`;
+      if (canvas) canvas.hidden = isVideo;
+      if (videoEl) videoEl.hidden = !isVideo;
+      const idle = isVideo ? audio : videoEl;
+      if (idle) { idle.pause(); idle.removeAttribute('src'); idle.load(); }
+      const active = isVideo ? videoEl : audio;
+      if (active) {
+        active.src = isVideo ? `${base}/video` : `${base}/mp3`;
+        active.load();
+      }
     }
   }
   const dedication = document.querySelector('#dedication');
@@ -142,14 +153,15 @@ function applyState(next) {
     announcement.hidden=!active;
   }
 
-  if (role === 'projector' && audioEnabled && audio) {
-    if (Math.abs(audio.currentTime - state.offset) > 0.8) audio.currentTime = state.offset;
+  const media = isVideo ? videoEl : audio;
+  if (role === 'projector' && audioEnabled && media) {
+    if (Math.abs(media.currentTime - state.offset) > 0.8) media.currentTime = state.offset;
     if (state.status === 'playing' && (previous.status !== 'playing' || trackChanged)) {
-      audio.play().catch(() => showMessage('El navegador bloqueó el audio. Pulsa “Habilitar audio” otra vez.'));
-    } else if (state.status !== 'playing' && !audio.paused) {
-      audio.pause();
+      media.play().catch(() => showMessage('El navegador bloqueó el audio. Pulsa “Habilitar audio” otra vez.'));
+    } else if (state.status !== 'playing' && !media.paused) {
+      media.pause();
     }
-    if (state.status === 'stopped') audio.currentTime = 0;
+    if (state.status === 'stopped') media.currentTime = 0;
   }
 }
 
@@ -163,11 +175,15 @@ function showMessage(value) {
   if (message) message.textContent = value;
 }
 
-if (audio) {
-  audio.addEventListener('loadedmetadata', () => {
-    if (state.status === 'playing') audio.currentTime = estimatedPosition();
+[audio, videoEl].forEach(element => {
+  if (!element) return;
+  element.addEventListener('loadedmetadata', () => {
+    if (state.status === 'playing') element.currentTime = estimatedPosition();
   });
-}
+});
+if (videoEl) videoEl.addEventListener('error', () => {
+  if (state.kind === 'video') showMessage('No se pudo reproducir este video (formato o códec no compatible). Usa “Saltar canción”.');
+});
 
 if (renderer) {
   function frame() {
@@ -190,9 +206,10 @@ if (enableAudio) {
   enableAudio.addEventListener('click', async () => {
     audioEnabled = true;
     try {
-      if (state.status === 'playing') {
-        audio.currentTime = estimatedPosition();
-        await audio.play();
+      const media = state.kind === 'video' ? videoEl : audio;
+      if (state.status === 'playing' && media) {
+        media.currentTime = estimatedPosition();
+        await media.play();
       }
       enableAudio.hidden = true;
       showMessage('Audio habilitado.');
@@ -246,7 +263,7 @@ if (indexButton) indexButton.addEventListener('click', async () => {
     const response = await sendAdmin('/api/admin/index', {});
     const result = await response.json();
     if (!response.ok) throw new Error(result.error || 'Falló la indexación');
-    status.textContent = `Listo: ${result.Pairs} pares; ${result.CDGOnly} CDG sin MP3; ${result.MP3Only} MP3 sin CDG; ${result.EmptyCDG} CDG vacíos omitidos; ${result.UnreadableID} tags no legibles.`;
+    status.textContent = `Listo: ${result.Pairs} pares; ${result.CDGOnly} CDG sin MP3; ${result.MP3Only} MP3 sin CDG; ${result.EmptyCDG} CDG vacíos omitidos; ${result.UnreadableID} tags no legibles; ${result.Videos} videos (${result.VideosUnconfirmed} sin confirmar, ${result.VideosNeedConversion} por convertir a MP4).`;
     setTimeout(() => location.reload(), 1200);
   } catch (error) {
     status.textContent = error.message;
@@ -335,7 +352,7 @@ document.querySelectorAll('[data-close-dialog]').forEach(button=>button.addEvent
 async function refreshQueue(){
   const node=document.querySelector('#request-queue'); if(!node)return;
   try { const response=await fetch('/api/requests',{headers:{'X-Admin-Token':tokenInput?tokenInput.value.trim():''}}); if(!response.ok)throw new Error(); const items=await response.json();
-    node.innerHTML=items.length?items.map((item,index)=>`<article class="queue-item"><div><strong>${escapeHTML(item.artist ? `${item.artist} — ${item.title}` : item.title)}</strong><small>${escapeHTML(item.requester)}${item.message?` · “${escapeHTML(item.message)}”`:''} · ${item.status==='playing'?'Reproduciendo':`#${index+1}`}</small></div>${item.status==='queued'?`<div class="queue-actions"><button class="button secondary" data-play-request="${item.id}">Reproducir</button><button class="button secondary danger" data-remove-request="${item.id}" aria-label="Quitar de la cola">Quitar</button></div>`:''}</article>`).join(''):'<p class="note">No hay canciones pendientes.</p>';
+    node.innerHTML=items.length?items.map((item,index)=>`<article class="queue-item"><div><strong>${escapeHTML(item.artist ? `${item.artist} — ${item.title}` : item.title)}</strong><small>${escapeHTML(item.requester)}${item.message?` · “${escapeHTML(item.message)}”`:''} · ${item.kind==='video'?'VIDEO · ':''}${item.status==='playing'?'Reproduciendo':`#${index+1}`}</small></div>${item.status==='queued'?`<div class="queue-actions"><button class="button secondary" data-play-request="${item.id}">Reproducir</button><button class="button secondary danger" data-remove-request="${item.id}" aria-label="Quitar de la cola">Quitar</button></div>`:''}</article>`).join(''):'<p class="note">No hay canciones pendientes.</p>';
     node.querySelectorAll('[data-remove-request]').forEach(button=>button.addEventListener('click',async()=>{if(!confirm('¿Quitar esta canción de la cola?'))return;const response=await sendAdmin('/api/control',{action:'remove',requestId:Number(button.dataset.removeRequest)});if(response.ok)applyState(await response.json());refreshQueue();}));
     node.querySelectorAll('[data-play-request]').forEach(button=>button.addEventListener('click',async()=>{const response=await sendAdmin('/api/control',{action:'play',requestId:Number(button.dataset.playRequest)});if(response.ok)applyState(await response.json());refreshQueue();}));
   } catch (_) { node.textContent='No se pudo cargar la cola.'; }
