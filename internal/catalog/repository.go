@@ -272,15 +272,29 @@ func (r *Repository) Search(ctx context.Context, query, artist, genre string, li
 	return results, total, rows.Err()
 }
 
-func (r *Repository) Facets(ctx context.Context, kind string) ([]Facet, error) {
-	column := ""
+func facetColumn(kind string) (string, error) {
 	switch kind {
-	case "artist":
-		column = "artist"
-	case "genre":
-		column = "genre"
-	default:
-		return nil, fmt.Errorf("unsupported facet %q", kind)
+	case "artist", "genre":
+		return kind, nil
+	}
+	return "", fmt.Errorf("unsupported facet %q", kind)
+}
+
+// FacetCount returns the number of distinct entries Facets would list.
+func (r *Repository) FacetCount(ctx context.Context, kind string) (int, error) {
+	column, err := facetColumn(kind)
+	if err != nil {
+		return 0, err
+	}
+	var count int
+	err = r.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM (SELECT 1 FROM tracks GROUP BY `+column+`)`).Scan(&count)
+	return count, err
+}
+
+func (r *Repository) Facets(ctx context.Context, kind string) ([]Facet, error) {
+	column, err := facetColumn(kind)
+	if err != nil {
+		return nil, err
 	}
 	rows, err := r.db.QueryContext(ctx, `SELECT `+column+`,COUNT(*) FROM tracks GROUP BY `+column+` ORDER BY `+column+` COLLATE NOCASE`)
 	if err != nil {

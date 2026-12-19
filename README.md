@@ -42,15 +42,15 @@ finishes or is skipped. Names are compared without case.
 
 Errors and panics are appended to `log_file` (and to stderr). Clients only see a
 generic message; the cause is in the log. The generated admin token is never
-written to the log file. The log file is not rotated; use `logrotate` or
-similar.
+written to the log file. The log file rotates at 5 MiB and keeps 3 backups
+(`error.log.1` to `error.log.3`).
 
 CSS and JS assets are minified once at startup and served from memory.
 
 Open these routes from a browser on the server or local network:
 
 - `/catalog`: search by title, artist, album, or collection.
-- `/artists`: artist index, including tracks without an identified artist.
+- `/artists`: artist index by initial letter (`#` holds numbers and tracks without an identified artist).
 - `/genres`: genre index. MP3 files without genre tags appear under “Sin género”.
 - `/admin`: index the configured library, control playback, and clear the active
   queue, dedications, and greetings with the admin token. Queued songs have a

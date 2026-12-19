@@ -13,10 +13,12 @@ import (
 	"net/http"
 	"net/url"
 	"path"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/majimenezp/Karaokelist3/internal/catalog"
 	"github.com/majimenezp/Karaokelist3/internal/indexer"
@@ -45,8 +47,8 @@ type Server struct {
 
 type CatalogPage struct {
 	Tracks     []catalog.Track
-	Artists    []catalog.Facet
-	Genres     []catalog.Facet
+	Artists    int
+	Genres     int
 	Query      string
 	Artist     string
 	Genre      string
@@ -57,11 +59,18 @@ type CatalogPage struct {
 	IndexError string
 }
 
+type LetterLink struct {
+	Letter string
+	Count  int
+	Active bool
+}
+
 type DirectoryPage struct {
-	Title  string
-	Kind   string
-	Items  []catalog.Facet
-	Tracks int
+	Title   string
+	Kind    string
+	Items   []catalog.Facet
+	Tracks  int
+	Letters []LetterLink
 }
 
 type AdminPage struct {
@@ -167,12 +176,12 @@ func (s *Server) catalog(w http.ResponseWriter, r *http.Request) {
 		internalError(w, r, err)
 		return
 	}
-	artists, err := s.repo.Facets(r.Context(), "artist")
+	artists, err := s.repo.FacetCount(r.Context(), "artist")
 	if err != nil {
 		internalError(w, r, err)
 		return
 	}
-	genres, err := s.repo.Facets(r.Context(), "genre")
+	genres, err := s.repo.FacetCount(r.Context(), "genre")
 	if err != nil {
 		internalError(w, r, err)
 		return
@@ -201,7 +210,11 @@ func (s *Server) directory(kind string) http.HandlerFunc {
 			title = "Géneros"
 		}
 		count, _ := s.repo.Count(r.Context())
-		s.render(w, "templates/directory.html", DirectoryPage{Title: title, Kind: kind, Items: items, Tracks: count})
+		page := DirectoryPage{Title: title, Kind: kind, Items: items, Tracks: count}
+		if kind == "artist" {
+			page.Items, page.Letters = filterByLetter(items, r.URL.Query().Get("letter"))
+		}
+		s.render(w, "templates/directory.html", page)
 	}
 }
 
@@ -535,4 +548,51 @@ func parsePage(value string) int {
 		return 1
 	}
 	return page
+}
+
+func facetLetter(item catalog.Facet) string {
+	if item.Value == "__none" {
+		return "#"
+	}
+	for _, r := range catalog.Normalize(item.Label) {
+		if unicode.IsLetter(r) {
+			return string(unicode.ToUpper(r))
+		}
+		break
+	}
+	return "#"
+}
+
+// filterByLetter keeps the items under one initial and returns the letter index.
+// An unknown or empty letter selects the first one available.
+func filterByLetter(items []catalog.Facet, selected string) ([]catalog.Facet, []LetterLink) {
+	counts := map[string]int{}
+	for _, item := range items {
+		counts[facetLetter(item)]++
+	}
+	letters := make([]string, 0, len(counts))
+	for letter := range counts {
+		letters = append(letters, letter)
+	}
+	sort.Slice(letters, func(i, j int) bool {
+		if (letters[i] == "#") != (letters[j] == "#") {
+			return letters[j] == "#"
+		}
+		return letters[i] < letters[j]
+	})
+	selected = strings.ToUpper(strings.TrimSpace(selected))
+	if counts[selected] == 0 && len(letters) > 0 {
+		selected = letters[0]
+	}
+	links := make([]LetterLink, 0, len(letters))
+	for _, letter := range letters {
+		links = append(links, LetterLink{Letter: letter, Count: counts[letter], Active: letter == selected})
+	}
+	filtered := make([]catalog.Facet, 0, counts[selected])
+	for _, item := range items {
+		if facetLetter(item) == selected {
+			filtered = append(filtered, item)
+		}
+	}
+	return filtered, links
 }

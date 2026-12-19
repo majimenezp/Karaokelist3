@@ -5,3 +5,6 @@
 .next-announcement{position:absolute;z-index:2;top:120px;left:5%;right:5%;margin:0 auto;width:fit-content;max-width:90vw;padding:8px 16px;border-radius:12px;background:#15152bdc;color:#bdb9ff;text-align:center;font-size:clamp(.95rem,1.8vw,1.45rem);font-weight:700;text-shadow:0 2px 8px #000;pointer-events:none}.viewer-stage:fullscreen .next-announcement{top:74px}
 .queue-item>.queue-actions{display:flex;gap:8px}
 .button.danger:hover{background:#7a2a35}
+.letter-index{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 16px}
+.letter-index a{min-width:36px;padding:7px 10px;text-align:center;border:1px solid var(--line);border-radius:10px;background:var(--panel);color:var(--text);font-weight:700}
+.letter-index a.active{background:#6c63ff;border-color:#6c63ff;color:#fff}
