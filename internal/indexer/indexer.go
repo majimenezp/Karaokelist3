@@ -2,6 +2,7 @@ package indexer
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/bogem/id3v2/v2"
 	"github.com/majimenezp/Karaokelist3/internal/catalog"
+	"github.com/majimenezp/Karaokelist3/internal/video"
 )
 
 var trackPrefix = regexp.MustCompile(`^\s*(\d+)\s*[\s._-]+\s*(.*?)\s*$`)
@@ -25,7 +27,20 @@ type Report struct {
 	MP3Only      int
 	UnreadableID int
 	EmptyCDG     int
+	Videos       int
+	// VideosUnconfirmed counts videos whose path does not say they are karaoke.
+	VideosUnconfirmed int
+	// VideosNeedConversion counts videos in a format browsers cannot play (not MP4).
+	VideosNeedConversion int
 }
+
+// karaokeKeywords mark a video as karaoke when found in its path.
+var karaokeKeywords = []string{"karaoke", "con letra", "instrumental", "sing along", "singalong"}
+
+var videoExts = map[string]bool{".mp4": true, ".avi": true, ".wmv": true, ".mpg": true, ".mpeg": true}
+
+var karaokeTag = regexp.MustCompile(`(?i)\s*[\(\[][^\)\]]*(karaoke|con letra)[^\)\]]*[\)\]]`)
+var lowSuffix = regexp.MustCompile(`(?i)_low$`)
 
 type Indexer struct{}
 
@@ -49,6 +64,7 @@ func (i *Indexer) Scan(ctx context.Context, root string) ([]catalog.Track, Repor
 		return nil, Report{}, fmt.Errorf("library path is not a directory: %s", root)
 	}
 	pairs := map[string]*pair{}
+	videos := map[string]string{}
 	err = filepath.WalkDir(root, func(path string, entry fs.DirEntry, walkErr error) error {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -63,7 +79,7 @@ func (i *Indexer) Scan(ctx context.Context, root string) ([]catalog.Track, Repor
 			return nil
 		}
 		ext := strings.ToLower(filepath.Ext(entry.Name()))
-		if ext != ".cdg" && ext != ".mp3" {
+		if ext != ".cdg" && ext != ".mp3" && !videoExts[ext] {
 			return nil
 		}
 		rel, err := filepath.Rel(root, path)
@@ -71,6 +87,13 @@ func (i *Indexer) Scan(ctx context.Context, root string) ([]catalog.Track, Repor
 			return err
 		}
 		key := strings.ToLower(strings.TrimSuffix(filepath.Clean(rel), filepath.Ext(rel)))
+		if videoExts[ext] {
+			// When a convertible file and its MP4 coexist, the MP4 wins.
+			if current, ok := videos[key]; !ok || ext == ".mp4" || strings.ToLower(filepath.Ext(current)) != ".mp4" {
+				videos[key] = path
+			}
+			return nil
+		}
 		if pairs[key] == nil {
 			pairs[key] = &pair{}
 		}
@@ -121,13 +144,93 @@ func (i *Indexer) Scan(ctx context.Context, root string) ([]catalog.Track, Repor
 			report.UnreadableID++
 		}
 		track.SearchKey = catalog.Normalize(strings.Join([]string{track.Title, track.Artist, track.Album, track.Collection, track.Genre}, " "))
+		track.Kind, track.Confirmed, track.Playable = catalog.KindCDG, true, true
+		tracks = append(tracks, track)
+	}
+	report.Pairs = len(tracks)
+	videoKeys := make([]string, 0, len(videos))
+	for key := range videos {
+		videoKeys = append(videoKeys, key)
+	}
+	sort.Strings(videoKeys)
+	for _, key := range videoKeys {
+		if err := ctx.Err(); err != nil {
+			return nil, report, err
+		}
+		track, err := readVideo(root, videos[key])
+		if err != nil {
+			report.UnreadableID++
+		}
+		report.Videos++
+		if !track.Confirmed {
+			report.VideosUnconfirmed++
+		}
+		if !track.Playable {
+			report.VideosNeedConversion++
+		}
+		track.SearchKey = catalog.Normalize(strings.Join([]string{track.Title, track.Artist, track.Collection}, " "))
 		tracks = append(tracks, track)
 	}
 	if len(tracks) == 0 {
-		return nil, report, fmt.Errorf("no matching .cdg+.mp3 pairs found under %s", root)
+		return nil, report, fmt.Errorf("no matching .cdg+.mp3 pairs or videos found under %s", root)
 	}
-	report.Pairs = len(tracks)
 	return tracks, report, nil
+}
+
+// isKaraokeVideo checks the path below the library root. The first folder is
+// skipped because it names a whole collection (for example "karaoke_varios01").
+func isKaraokeVideo(root, path string) bool {
+	rel, err := filepath.Rel(root, path)
+	if err != nil {
+		return false
+	}
+	parts := strings.Split(rel, string(filepath.Separator))
+	if len(parts) > 1 {
+		parts = parts[1:]
+	}
+	name := catalog.Normalize(strings.Join(parts, "/"))
+	for _, keyword := range karaokeKeywords {
+		if strings.Contains(name, keyword) {
+			return true
+		}
+	}
+	return false
+}
+
+func cleanVideoName(base string) string {
+	base = karaokeTag.ReplaceAllString(base, "")
+	base = lowSuffix.ReplaceAllString(strings.TrimSpace(base), "")
+	return strings.TrimSpace(strings.Trim(strings.TrimSpace(base), " -_"))
+}
+
+// readVideo never fails to return a track; the error only reports an unreadable duration.
+func readVideo(root, path string) (catalog.Track, error) {
+	base := strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))
+	cleaned := cleanVideoName(base)
+	trackNo, artist, title := parseFilename(cleaned)
+	if title == "" {
+		title = base
+	}
+	track := catalog.Track{
+		Title:       title,
+		Artist:      artist,
+		Collection:  filepath.Base(filepath.Dir(path)),
+		TrackNumber: trackNo,
+		CDGPath:     path,
+		MP3Path:     path,
+		Kind:        catalog.KindVideo,
+		Confirmed:   isKaraokeVideo(root, path),
+	}
+	duration, err := video.Duration(path)
+	if err == nil && duration > 0 {
+		track.DurationSeconds = duration
+		track.Playable = strings.EqualFold(filepath.Ext(path), ".mp4")
+		return track, nil
+	}
+	if err == nil || errors.Is(err, video.ErrUnsupported) {
+		return track, nil
+	}
+	return track, err
 }
 
 func readTrack(ctx context.Context, cdgPath, mp3Path string) (catalog.Track, error) {

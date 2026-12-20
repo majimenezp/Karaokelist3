@@ -52,6 +52,7 @@ type CatalogPage struct {
 	Query      string
 	Artist     string
 	Genre      string
+	Kind       string
 	Page       int
 	Pages      int
 	Total      int
@@ -171,7 +172,11 @@ func (s *Server) catalog(w http.ResponseWriter, r *http.Request) {
 	query := strings.TrimSpace(r.URL.Query().Get("q"))
 	artist := r.URL.Query().Get("artist")
 	genre := r.URL.Query().Get("genre")
-	tracks, total, err := s.repo.Search(r.Context(), query, artist, genre, pageSize, (page-1)*pageSize)
+	kind := r.URL.Query().Get("kind")
+	if kind != catalog.KindCDG && kind != catalog.KindVideo {
+		kind = ""
+	}
+	tracks, total, err := s.repo.SearchKind(r.Context(), query, artist, genre, kind, pageSize, (page-1)*pageSize)
 	if err != nil {
 		internalError(w, r, err)
 		return
@@ -195,7 +200,7 @@ func (s *Server) catalog(w http.ResponseWriter, r *http.Request) {
 	if pages == 0 {
 		pages = 1
 	}
-	s.render(w, "templates/catalog.html", CatalogPage{Tracks: tracks, Artists: artists, Genres: genres, Query: query, Artist: artist, Genre: genre, Page: page, Pages: pages, Total: total, Indexed: count})
+	s.render(w, "templates/catalog.html", CatalogPage{Tracks: tracks, Artists: artists, Genres: genres, Query: query, Artist: artist, Genre: genre, Kind: kind, Page: page, Pages: pages, Total: total, Indexed: count})
 }
 
 func (s *Server) directory(kind string) http.HandlerFunc {
@@ -382,6 +387,9 @@ func (s *Server) addRequest(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, catalog.ErrRequestLimit):
 		http.Error(w, fmt.Sprintf("Ya tienes %d canciones en la cola. Espera a que se reproduzca alguna.", s.maxPending), http.StatusTooManyRequests)
 		return
+	case errors.Is(err, catalog.ErrNotPlayable):
+		http.Error(w, "Este video aún no se puede reproducir: necesita conversión a MP4.", http.StatusConflict)
+		return
 	case errors.Is(err, sql.ErrNoRows):
 		http.Error(w, "No se pudo agregar la canción", http.StatusBadRequest)
 		return
@@ -500,7 +508,7 @@ func (s *Server) control(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case errors.Is(err, errTrackNotFound), errors.Is(err, errRequestNotFound):
 			status = http.StatusNotFound
-		case errors.Is(err, errNoPausedTrack), errors.Is(err, errDurationUnknown), errors.Is(err, errRequestNotRemovable):
+		case errors.Is(err, errNoPausedTrack), errors.Is(err, errDurationUnknown), errors.Is(err, errRequestNotRemovable), errors.Is(err, errTrackUnplayable):
 			status = http.StatusConflict
 		case errors.Is(err, errInvalidPlayerAction):
 			status = http.StatusBadRequest
