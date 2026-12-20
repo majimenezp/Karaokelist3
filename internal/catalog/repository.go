@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/majimenezp/Karaokelist3/internal/video"
 	_ "modernc.org/sqlite"
 )
 
@@ -25,7 +26,17 @@ type Track struct {
 	CDGPath         string
 	MP3Path         string
 	SearchKey       string
+	// Kind is KindCDG or KindVideo. A video track stores its file in both
+	// CDGPath and MP3Path, which keeps the unique path columns valid.
+	Kind      string
+	Confirmed bool
+	Playable  bool
 }
+
+const (
+	KindCDG   = "cdg"
+	KindVideo = "video"
+)
 
 type Facet struct {
 	Label string
@@ -43,6 +54,7 @@ type Request struct {
 	Status          string  `json:"status"`
 	RequestedAt     string  `json:"requestedAt"`
 	DurationSeconds float64 `json:"durationSeconds"`
+	Kind            string  `json:"kind"`
 	MP3Path         string  `json:"-"`
 	CDGPath         string  `json:"-"`
 }
@@ -66,7 +78,22 @@ type Greeting struct {
 
 type Repository struct{ db *sql.DB }
 
-const requestColumns = `id,track_id,title,artist,requester,message,status,requested_at,duration_seconds,cdg_path,mp3_path`
+const requestColumns = `id,track_id,title,artist,requester,message,status,requested_at,duration_seconds,cdg_path,mp3_path,kind`
+const trackColumns = `id,title,artist,album,collection,genre,track_number,duration_seconds,cdg_path,mp3_path,kind,confirmed,playable`
+
+type rowScanner interface{ Scan(dest ...any) error }
+
+func scanTrack(row rowScanner) (Track, error) {
+	var t Track
+	err := row.Scan(&t.ID, &t.Title, &t.Artist, &t.Album, &t.Collection, &t.Genre, &t.TrackNumber, &t.DurationSeconds, &t.CDGPath, &t.MP3Path, &t.Kind, &t.Confirmed, &t.Playable)
+	return t, err
+}
+
+func scanRequest(row rowScanner) (Request, error) {
+	var item Request
+	err := row.Scan(&item.ID, &item.TrackID, &item.Title, &item.Artist, &item.Requester, &item.Message, &item.Status, &item.RequestedAt, &item.DurationSeconds, &item.CDGPath, &item.MP3Path, &item.Kind)
+	return item, err
+}
 
 func CDGDuration(path string) (float64, error) {
 	info, err := os.Stat(path)
@@ -74,6 +101,14 @@ func CDGDuration(path string) (float64, error) {
 		return 0, err
 	}
 	return float64(info.Size()) / 24 / 300, nil
+}
+
+// MediaDuration returns the length of a track's media file in seconds.
+func MediaDuration(kind, path string) (float64, error) {
+	if kind == KindVideo {
+		return video.Duration(path)
+	}
+	return CDGDuration(path)
 }
 
 func Open(path string) (*Repository, error) {
@@ -134,6 +169,17 @@ func Open(path string) (*Repository, error) {
 	if err := ensureColumn(db, "song_requests", "duration_seconds", `REAL NOT NULL DEFAULT 0`); err != nil {
 		db.Close()
 		return nil, err
+	}
+	for _, column := range []struct{ table, name, definition string }{
+		{"tracks", "kind", `TEXT NOT NULL DEFAULT 'cdg'`},
+		{"tracks", "confirmed", `INTEGER NOT NULL DEFAULT 1`},
+		{"tracks", "playable", `INTEGER NOT NULL DEFAULT 1`},
+		{"song_requests", "kind", `TEXT NOT NULL DEFAULT 'cdg'`},
+	} {
+		if err := ensureColumn(db, column.table, column.name, column.definition); err != nil {
+			db.Close()
+			return nil, err
+		}
 	}
 	if _, err := db.Exec(`UPDATE song_requests SET status=? WHERE status=?`, RequestQueued, RequestPlaying); err != nil {
 		db.Close()
@@ -209,18 +255,22 @@ func (r *Repository) Refresh(ctx context.Context, tracks []Track) error {
 		return err
 	}
 	stmt, err := tx.PrepareContext(ctx, `INSERT INTO tracks
-		(cdg_path,mp3_path,title,artist,album,collection,genre,track_number,duration_seconds,search_key)
-		VALUES(?,?,?,?,?,?,?,?,?,?)
+		(cdg_path,mp3_path,title,artist,album,collection,genre,track_number,duration_seconds,search_key,kind,confirmed,playable)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
 		ON CONFLICT(cdg_path) DO UPDATE SET
 		mp3_path=excluded.mp3_path,title=excluded.title,artist=excluded.artist,album=excluded.album,
 		collection=excluded.collection,genre=excluded.genre,track_number=excluded.track_number,
-		duration_seconds=excluded.duration_seconds,search_key=excluded.search_key`)
+		duration_seconds=excluded.duration_seconds,search_key=excluded.search_key,
+		kind=excluded.kind,confirmed=excluded.confirmed,playable=excluded.playable`)
 	if err != nil {
 		return err
 	}
 	defer stmt.Close()
 	for _, track := range tracks {
-		if _, err := stmt.ExecContext(ctx, track.CDGPath, track.MP3Path, track.Title, track.Artist, track.Album, track.Collection, track.Genre, track.TrackNumber, track.DurationSeconds, track.SearchKey); err != nil {
+		if track.Kind == "" {
+			track.Kind, track.Confirmed, track.Playable = KindCDG, true, true
+		}
+		if _, err := stmt.ExecContext(ctx, track.CDGPath, track.MP3Path, track.Title, track.Artist, track.Album, track.Collection, track.Genre, track.TrackNumber, track.DurationSeconds, track.SearchKey, track.Kind, track.Confirmed, track.Playable); err != nil {
 			return err
 		}
 	}
@@ -231,8 +281,17 @@ func (r *Repository) Refresh(ctx context.Context, tracks []Track) error {
 }
 
 func (r *Repository) Search(ctx context.Context, query, artist, genre string, limit, offset int) ([]Track, int, error) {
+	return r.SearchKind(ctx, query, artist, genre, "", limit, offset)
+}
+
+// SearchKind is Search limited to one track kind. An empty kind matches all.
+func (r *Repository) SearchKind(ctx context.Context, query, artist, genre, kind string, limit, offset int) ([]Track, int, error) {
 	where := []string{"1=1"}
-	args := make([]interface{}, 0, 5)
+	args := make([]interface{}, 0, 6)
+	if kind != "" {
+		where = append(where, `kind = ?`)
+		args = append(args, kind)
+	}
 	if query != "" {
 		where = append(where, `instr(search_key, ?) > 0`)
 		args = append(args, Normalize(query))
@@ -255,7 +314,7 @@ func (r *Repository) Search(ctx context.Context, query, artist, genre string, li
 		return nil, 0, err
 	}
 	queryArgs := append(append([]interface{}{}, args...), limit, offset)
-	rows, err := r.db.QueryContext(ctx, `SELECT id,title,artist,album,collection,genre,track_number,duration_seconds,cdg_path,mp3_path
+	rows, err := r.db.QueryContext(ctx, `SELECT `+trackColumns+`
 		FROM tracks WHERE `+condition+` ORDER BY artist COLLATE NOCASE,title COLLATE NOCASE,collection COLLATE NOCASE LIMIT ? OFFSET ?`, queryArgs...)
 	if err != nil {
 		return nil, 0, err
@@ -263,8 +322,8 @@ func (r *Repository) Search(ctx context.Context, query, artist, genre string, li
 	defer rows.Close()
 	results := make([]Track, 0, limit)
 	for rows.Next() {
-		var t Track
-		if err := rows.Scan(&t.ID, &t.Title, &t.Artist, &t.Album, &t.Collection, &t.Genre, &t.TrackNumber, &t.DurationSeconds, &t.CDGPath, &t.MP3Path); err != nil {
+		t, err := scanTrack(rows)
+		if err != nil {
 			return nil, 0, err
 		}
 		results = append(results, t)
@@ -320,13 +379,13 @@ func (r *Repository) Facets(ctx context.Context, kind string) ([]Facet, error) {
 }
 
 func (r *Repository) Get(ctx context.Context, id int64) (Track, error) {
-	var t Track
-	err := r.db.QueryRowContext(ctx, `SELECT id,title,artist,album,collection,genre,track_number,duration_seconds,cdg_path,mp3_path FROM tracks WHERE id=?`, id).
-		Scan(&t.ID, &t.Title, &t.Artist, &t.Album, &t.Collection, &t.Genre, &t.TrackNumber, &t.DurationSeconds, &t.CDGPath, &t.MP3Path)
-	return t, err
+	return scanTrack(r.db.QueryRowContext(ctx, `SELECT `+trackColumns+` FROM tracks WHERE id=?`, id))
 }
 
-var ErrRequestLimit = errors.New("pending request limit reached")
+var (
+	ErrRequestLimit = errors.New("pending request limit reached")
+	ErrNotPlayable  = errors.New("track cannot be played")
+)
 
 func (r *Repository) Enqueue(ctx context.Context, trackID int64, requester, message string) (Request, error) {
 	return r.EnqueueWithLimit(ctx, trackID, requester, message, 0)
@@ -340,11 +399,12 @@ func (r *Repository) EnqueueWithLimit(ctx context.Context, trackID int64, reques
 		return Request{}, err
 	}
 	defer tx.Rollback()
-	var track Track
-	err = tx.QueryRowContext(ctx, `SELECT id,title,artist,duration_seconds,cdg_path,mp3_path FROM tracks WHERE id=?`, trackID).
-		Scan(&track.ID, &track.Title, &track.Artist, &track.DurationSeconds, &track.CDGPath, &track.MP3Path)
+	track, err := scanTrack(tx.QueryRowContext(ctx, `SELECT `+trackColumns+` FROM tracks WHERE id=?`, trackID))
 	if err != nil {
 		return Request{}, err
+	}
+	if !track.Playable {
+		return Request{}, ErrNotPlayable
 	}
 	if maxPending > 0 {
 		var pending int
@@ -356,7 +416,7 @@ func (r *Repository) EnqueueWithLimit(ctx context.Context, trackID int64, reques
 		}
 	}
 	now := time.Now().UTC().Format(time.RFC3339)
-	result, err := tx.ExecContext(ctx, `INSERT INTO song_requests(track_id,title,artist,requester,message,status,requested_at,duration_seconds,cdg_path,mp3_path) VALUES(?,?,?,?,?,?,?,?,?,?)`, track.ID, track.Title, track.Artist, requester, message, RequestQueued, now, track.DurationSeconds, track.CDGPath, track.MP3Path)
+	result, err := tx.ExecContext(ctx, `INSERT INTO song_requests(track_id,title,artist,requester,message,status,requested_at,duration_seconds,cdg_path,mp3_path,kind) VALUES(?,?,?,?,?,?,?,?,?,?,?)`, track.ID, track.Title, track.Artist, requester, message, RequestQueued, now, track.DurationSeconds, track.CDGPath, track.MP3Path, track.Kind)
 	if err != nil {
 		return Request{}, err
 	}
@@ -367,7 +427,7 @@ func (r *Repository) EnqueueWithLimit(ctx context.Context, trackID int64, reques
 	if err := tx.Commit(); err != nil {
 		return Request{}, err
 	}
-	return Request{ID: id, TrackID: track.ID, Title: track.Title, Artist: track.Artist, Requester: requester, Message: message, Status: RequestQueued, RequestedAt: now, DurationSeconds: track.DurationSeconds, MP3Path: track.MP3Path, CDGPath: track.CDGPath}, nil
+	return Request{ID: id, TrackID: track.ID, Title: track.Title, Artist: track.Artist, Requester: requester, Message: message, Status: RequestQueued, RequestedAt: now, DurationSeconds: track.DurationSeconds, Kind: track.Kind, MP3Path: track.MP3Path, CDGPath: track.CDGPath}, nil
 }
 
 func (r *Repository) Requests(ctx context.Context, history bool) ([]Request, error) {
@@ -389,8 +449,8 @@ func (r *Repository) Requests(ctx context.Context, history bool) ([]Request, err
 	defer rows.Close()
 	items := make([]Request, 0)
 	for rows.Next() {
-		var item Request
-		if err := rows.Scan(&item.ID, &item.TrackID, &item.Title, &item.Artist, &item.Requester, &item.Message, &item.Status, &item.RequestedAt, &item.DurationSeconds, &item.CDGPath, &item.MP3Path); err != nil {
+		item, err := scanRequest(rows)
+		if err != nil {
 			return nil, err
 		}
 		items = append(items, item)
@@ -399,17 +459,11 @@ func (r *Repository) Requests(ctx context.Context, history bool) ([]Request, err
 }
 
 func (r *Repository) Request(ctx context.Context, id int64) (Request, error) {
-	var item Request
-	err := r.db.QueryRowContext(ctx, `SELECT `+requestColumns+` FROM song_requests WHERE id=?`, id).
-		Scan(&item.ID, &item.TrackID, &item.Title, &item.Artist, &item.Requester, &item.Message, &item.Status, &item.RequestedAt, &item.DurationSeconds, &item.CDGPath, &item.MP3Path)
-	return item, err
+	return scanRequest(r.db.QueryRowContext(ctx, `SELECT `+requestColumns+` FROM song_requests WHERE id=?`, id))
 }
 
 func (r *Repository) NextRequest(ctx context.Context) (Request, error) {
-	var item Request
-	err := r.db.QueryRowContext(ctx, `SELECT `+requestColumns+` FROM song_requests WHERE status=? ORDER BY id LIMIT 1`, RequestQueued).
-		Scan(&item.ID, &item.TrackID, &item.Title, &item.Artist, &item.Requester, &item.Message, &item.Status, &item.RequestedAt, &item.DurationSeconds, &item.CDGPath, &item.MP3Path)
-	return item, err
+	return scanRequest(r.db.QueryRowContext(ctx, `SELECT `+requestColumns+` FROM song_requests WHERE status=? ORDER BY id LIMIT 1`, RequestQueued))
 }
 
 func (r *Repository) SetRequestStatus(ctx context.Context, id int64, status string) error {
