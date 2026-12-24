@@ -5,6 +5,7 @@ import (
 	"errors"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestRefreshPreservesIDsAndRequestMediaSnapshot(t *testing.T) {
@@ -123,5 +124,37 @@ func TestEnqueueWithLimit(t *testing.T) {
 	}
 	if _, err := repo.EnqueueWithLimit(ctx, 1, "Ana", "", 0); err != nil {
 		t.Fatalf("limit 0 must be unlimited: %v", err)
+	}
+}
+
+func TestGreetingsExpireAndAnnouncements(t *testing.T) {
+	repo, err := Open(filepath.Join(t.TempDir(), "k.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer repo.Close()
+	ctx := context.Background()
+	if _, err := repo.AddGreeting(ctx, "Ana", "nuevo"); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().UTC().Add(-GreetingTTL - time.Minute).Format(time.RFC3339)
+	if _, err := repo.db.Exec(`INSERT INTO greetings(name,message,created_at) VALUES('Bob','viejo',?)`, old); err != nil {
+		t.Fatal(err)
+	}
+	for name, fn := range map[string]func(context.Context) ([]Greeting, error){"Greetings": repo.Greetings, "Ticker": repo.TickerGreetings} {
+		items, err := fn(ctx)
+		if err != nil || len(items) != 1 || items[0].Message != "nuevo" {
+			t.Fatalf("%s = %+v, %v", name, items, err)
+		}
+	}
+	if _, err := repo.AddAnnouncement(ctx, "vigente", 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.db.Exec(`INSERT INTO announcements(message,created_at,expires_at) VALUES('vencido',?,?)`, old, old); err != nil {
+		t.Fatal(err)
+	}
+	items, err := repo.Announcements(ctx)
+	if err != nil || len(items) != 1 || items[0].Message != "vigente" {
+		t.Fatalf("announcements = %+v, %v", items, err)
 	}
 }

@@ -21,3 +21,14 @@
 .canvas-area video[hidden]{display:none}
 button[disabled]{opacity:.45;cursor:not-allowed}
 .canvas-area canvas[hidden]{display:none}
+
+.announce-bar{flex:0 0 auto;overflow:hidden;padding:8px 0;background:#2b2a6b;color:#fff;font-size:clamp(.9rem,1.6vw,1.6rem);font-weight:650;white-space:nowrap}
+.announce-bar .ticker-track{animation-duration:45s}
+.qr-box{position:absolute;z-index:3;top:calc(clamp(.9rem,1.6vw,1.6rem)*2 + 24px);right:1vw;display:grid;gap:4px;justify-items:center;padding:8px;border-radius:10px;background:#fff;color:#111;font-size:clamp(.7rem,1vw,1.2rem);font-weight:700;pointer-events:none}
+.qr-box img{width:clamp(110px,7.5vw,320px);height:auto;image-rendering:pixelated}
+.qr-box[hidden],.announce-bar[hidden]{display:none}
+.viewer-stage:fullscreen .announce-bar{position:absolute;z-index:3;top:0;left:0;right:0}
+.viewer-stage .dedication-banner{top:calc(clamp(.9rem,1.6vw,1.6rem)*2 + 80px)}
+.viewer-stage .next-announcement{top:calc(clamp(.9rem,1.6vw,1.6rem)*2 + 136px)}
+.viewer-stage:fullscreen .dedication-banner{top:calc(clamp(.9rem,1.6vw,1.6rem)*2 + 36px)}
+.viewer-stage:fullscreen .next-announcement{top:calc(clamp(.9rem,1.6vw,1.6rem)*2 + 90px)}

@@ -58,7 +58,7 @@ func main() {
 		log.Fatal(err)
 	}
 	index := indexer.New()
-	handler := web.New(repo, index, cfg.Library, cfg.AdminToken, web.WithMaxPendingRequests(cfg.MaxPendingRequests))
+	handler := web.New(repo, index, cfg.Library, cfg.AdminToken, web.WithMaxPendingRequests(cfg.MaxPendingRequests), web.WithListen(cfg.Listen))
 	server := &http.Server{
 		Addr:              cfg.Listen,
 		Handler:           handler,

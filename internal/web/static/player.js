@@ -234,10 +234,10 @@ if (fullscreen) fullscreen.addEventListener('click', async () => {
 const tokenInput = document.querySelector('#admin-token');
 if (tokenInput) tokenInput.value = sessionStorage.getItem('karaokeAdminToken') || '';
 
-async function sendAdmin(path, payload) {
+async function sendAdmin(path, payload, method = 'POST') {
   const token = tokenInput ? tokenInput.value.trim() : '';
   sessionStorage.setItem('karaokeAdminToken', token);
-  return fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Admin-Token': token }, body: JSON.stringify(payload) });
+  return fetch(path, { method, headers: { 'Content-Type': 'application/json', 'X-Admin-Token': token }, body: payload === undefined ? undefined : JSON.stringify(payload) });
 }
 
 const clearPartyButton=document.querySelector('#clear-party');
@@ -393,3 +393,63 @@ async function refreshTicker(){
   }catch(_){}
 }
 if(ticker){refreshTicker();setInterval(refreshTicker,8000);}
+
+const announceTrack=document.querySelector('#announce-track');
+const qrBox=document.querySelector('#qr-box');
+let announceContent='';
+async function refreshAnnouncements(){
+  try{
+    const response=await fetch('/api/announcements');if(!response.ok)return;
+    const data=await response.json();
+    const parts=[];
+    if(data.urls&&data.urls.length)parts.push('Conéctate: '+data.urls.join('  ·  '));
+    (data.items||[]).forEach(item=>parts.push(item.message));
+    const content=parts.join('　　　✦　　　');
+    if(announceTrack&&content!==announceContent){
+      announceContent=content;
+      announceTrack.innerHTML=content?`<span>${escapeHTML(content)}</span><span aria-hidden="true">${escapeHTML(content)}</span>`:'';
+      announceTrack.parentElement.hidden=!content;
+    }
+    if(qrBox){
+      if(data.showQR&&qrBox.hidden){qrBox.querySelector('img').src='/api/qr.png?'+Date.now();}
+      qrBox.hidden=!data.showQR;
+    }
+  }catch(_){}
+}
+if(announceTrack){refreshAnnouncements();setInterval(refreshAnnouncements,10000);}
+
+const announceForm=document.querySelector('#announce-form');
+const announceList=document.querySelector('#announce-list');
+const announceStatus=document.querySelector('#announce-status');
+async function refreshAdminAnnouncements(){
+  if(!announceList)return;
+  try{
+    const data=await (await fetch('/api/announcements')).json();
+    announceList.innerHTML=data.items.length?data.items.map(item=>`<article class="queue-item"><div><strong>${escapeHTML(item.message)}</strong><small>${item.expiresAt?`Expira ${new Date(item.expiresAt).toLocaleTimeString()}`:'Sin expiración'}</small></div><div class="queue-actions"><button class="button secondary danger" data-delete-announcement="${item.id}">Quitar</button></div></article>`).join(''):'<p class="note">No hay anuncios activos.</p>';
+    const qr=document.querySelector('#show-qr');if(qr&&data.urls.length)qr.checked=data.showQR;
+  }catch(_){announceList.textContent='No se pudieron cargar los anuncios.';}
+}
+if(announceForm){
+  refreshAdminAnnouncements();
+  announceForm.addEventListener('submit',async event=>{
+    event.preventDefault();
+    const message=document.querySelector('#announce-message').value;
+    const minutes=Number(document.querySelector('#announce-minutes').value||0);
+    try{
+      const response=await sendAdmin('/api/admin/announcements',{message,minutes});
+      if(!response.ok)throw new Error(response.status===401?'Token admin inválido':await response.text());
+      document.querySelector('#announce-message').value='';announceStatus.textContent='Anuncio publicado.';refreshAdminAnnouncements();
+    }catch(error){announceStatus.textContent=error.message;}
+  });
+  announceList.addEventListener('click',async event=>{
+    const id=event.target.dataset.deleteAnnouncement;if(!id)return;
+    const response=await sendAdmin('/api/admin/announcements?id='+encodeURIComponent(id),undefined,'DELETE');
+    announceStatus.textContent=response.ok?'Anuncio retirado.':(response.status===401?'Token admin inválido':'No se pudo quitar el anuncio.');
+    refreshAdminAnnouncements();
+  });
+  document.querySelector('#show-qr').addEventListener('change',async event=>{
+    const response=await sendAdmin('/api/admin/qr',{show:event.target.checked});
+    announceStatus.textContent=response.ok?'Preferencia de QR guardada.':(response.status===401?'Token admin inválido':'No se pudo guardar.');
+    if(!response.ok)event.target.checked=!event.target.checked;
+  });
+}

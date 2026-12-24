@@ -86,7 +86,11 @@ Visitors choose a display name once per browser and can change it from the
 requests and their optional dedications are persisted with the catalog in SQLite.
 Standalone greetings have their own table and appear on `/greetings` and in the
 projector marquee. The song dedication stays at the top of the projector while
-standalone greetings scroll across the bottom. No separate database service is required. The name cookie
+standalone greetings scroll across the bottom. Standalone greetings expire after
+5 minutes; song dedications disappear when the song finishes. The projector shows a
+top bar with the server URLs (LAN IP and hostname plus port) and admin announcements
+(set from `/admin`, optional expiry), and a QR code for the first URL (togglable in
+`/admin`). No separate database service is required. The name cookie
 identifies that browser, not an IP address; people on the same network can use
 separate devices and names.
 

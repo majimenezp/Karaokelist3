@@ -76,6 +76,16 @@ type Greeting struct {
 	Source    string `json:"source"`
 }
 
+type Announcement struct {
+	ID        int64  `json:"id"`
+	Message   string `json:"message"`
+	CreatedAt string `json:"createdAt"`
+	ExpiresAt string `json:"expiresAt,omitempty"`
+}
+
+// GreetingTTL is how long a standalone greeting stays visible.
+const GreetingTTL = 5 * time.Minute
+
 type Repository struct{ db *sql.DB }
 
 const requestColumns = `id,track_id,title,artist,requester,message,status,requested_at,duration_seconds,cdg_path,mp3_path,kind`
@@ -157,11 +167,18 @@ func Open(path string) (*Repository, error) {
 		message TEXT NOT NULL,
 		created_at TEXT NOT NULL
 	);
+	CREATE TABLE IF NOT EXISTS announcements (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		message TEXT NOT NULL,
+		created_at TEXT NOT NULL,
+		expires_at TEXT NOT NULL DEFAULT ''
+	);
 	CREATE TABLE IF NOT EXISTS settings (
 		key TEXT PRIMARY KEY,
 		value TEXT NOT NULL
 	);
-	INSERT OR IGNORE INTO settings(key,value) VALUES('transition_delay_seconds','15');`)
+	INSERT OR IGNORE INTO settings(key,value) VALUES('transition_delay_seconds','15');
+	INSERT OR IGNORE INTO settings(key,value) VALUES('show_qr','1');`)
 	if err != nil {
 		db.Close()
 		return nil, err
@@ -498,12 +515,16 @@ func (r *Repository) AddGreeting(ctx context.Context, name, message string) (Gre
 	return Greeting{ID: id, Name: name, Message: message, CreatedAt: now, Source: "greeting"}, nil
 }
 
+func greetingCutoff() string {
+	return time.Now().UTC().Add(-GreetingTTL).Format(time.RFC3339)
+}
+
 func (r *Repository) Greetings(ctx context.Context) ([]Greeting, error) {
 	rows, err := r.db.QueryContext(ctx, `SELECT id,name,message,created_at,title,artist,source FROM (
-		SELECT id,requester AS name,message,requested_at AS created_at,title,artist,'song' AS source FROM song_requests WHERE trim(message)<>''
+		SELECT id,requester AS name,message,requested_at AS created_at,title,artist,'song' AS source FROM song_requests WHERE trim(message)<>'' AND status IN (?,?)
 		UNION ALL
-		SELECT id,name,message,created_at,'' AS title,'' AS artist,'greeting' AS source FROM greetings
-	) ORDER BY created_at DESC LIMIT 100`)
+		SELECT id,name,message,created_at,'' AS title,'' AS artist,'greeting' AS source FROM greetings WHERE created_at>=?
+	) ORDER BY created_at DESC LIMIT 100`, RequestQueued, RequestPlaying, greetingCutoff())
 	if err != nil {
 		return nil, err
 	}
@@ -520,7 +541,7 @@ func (r *Repository) Greetings(ctx context.Context) ([]Greeting, error) {
 }
 
 func (r *Repository) TickerGreetings(ctx context.Context) ([]Greeting, error) {
-	rows, err := r.db.QueryContext(ctx, `SELECT id,name,message,created_at FROM greetings ORDER BY id DESC LIMIT 40`)
+	rows, err := r.db.QueryContext(ctx, `SELECT id,name,message,created_at FROM greetings WHERE created_at>=? ORDER BY id DESC LIMIT 40`, greetingCutoff())
 	if err != nil {
 		return nil, err
 	}
@@ -565,5 +586,67 @@ func (r *Repository) TransitionDelay(ctx context.Context) (int, error) {
 
 func (r *Repository) SetTransitionDelay(ctx context.Context, seconds int) error {
 	_, err := r.db.ExecContext(ctx, `INSERT INTO settings(key,value) VALUES('transition_delay_seconds',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`, strconv.Itoa(seconds))
+	return err
+}
+
+func (r *Repository) AddAnnouncement(ctx context.Context, message string, minutes int) (Announcement, error) {
+	now := time.Now().UTC()
+	item := Announcement{Message: message, CreatedAt: now.Format(time.RFC3339)}
+	if minutes > 0 {
+		item.ExpiresAt = now.Add(time.Duration(minutes) * time.Minute).Format(time.RFC3339)
+	}
+	result, err := r.db.ExecContext(ctx, `INSERT INTO announcements(message,created_at,expires_at) VALUES(?,?,?)`, item.Message, item.CreatedAt, item.ExpiresAt)
+	if err != nil {
+		return Announcement{}, err
+	}
+	item.ID, err = result.LastInsertId()
+	return item, err
+}
+
+func (r *Repository) Announcements(ctx context.Context) ([]Announcement, error) {
+	now := time.Now().UTC().Format(time.RFC3339)
+	rows, err := r.db.QueryContext(ctx, `SELECT id,message,created_at,expires_at FROM announcements WHERE expires_at='' OR expires_at>? ORDER BY id`, now)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := make([]Announcement, 0)
+	for rows.Next() {
+		var item Announcement
+		if err := rows.Scan(&item.ID, &item.Message, &item.CreatedAt, &item.ExpiresAt); err != nil {
+			return nil, err
+		}
+		items = append(items, item)
+	}
+	return items, rows.Err()
+}
+
+func (r *Repository) DeleteAnnouncement(ctx context.Context, id int64) error {
+	result, err := r.db.ExecContext(ctx, `DELETE FROM announcements WHERE id=?`, id)
+	if err != nil {
+		return err
+	}
+	if n, err := result.RowsAffected(); err != nil {
+		return err
+	} else if n == 0 {
+		return sql.ErrNoRows
+	}
+	return nil
+}
+
+func (r *Repository) ShowQR(ctx context.Context) (bool, error) {
+	var value string
+	if err := r.db.QueryRowContext(ctx, `SELECT value FROM settings WHERE key='show_qr'`).Scan(&value); err != nil {
+		return false, err
+	}
+	return value == "1", nil
+}
+
+func (r *Repository) SetShowQR(ctx context.Context, show bool) error {
+	value := "0"
+	if show {
+		value = "1"
+	}
+	_, err := r.db.ExecContext(ctx, `INSERT INTO settings(key,value) VALUES('show_qr',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`, value)
 	return err
 }
