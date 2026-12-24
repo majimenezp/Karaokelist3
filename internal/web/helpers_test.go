@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -135,5 +136,93 @@ func TestArtistsIndexIsFilteredByLetter(t *testing.T) {
 	}
 	if body = get("/artists"); !strings.Contains(body, "Abba") || strings.Contains(body, "Beto") {
 		t.Fatalf("default page should show first letter only")
+	}
+}
+
+func TestAnnouncementsAndQR(t *testing.T) {
+	repo, _, _, _ := playerFixture(t)
+	server := New(repo, nil, "", "token", WithListen(":8080"))
+	defer server.Close()
+	do := func(method, path, body string, auth bool) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		if auth {
+			req.Header.Set("X-Admin-Token", "token")
+		}
+		w := httptest.NewRecorder()
+		server.ServeHTTP(w, req)
+		return w
+	}
+	if w := do(http.MethodPost, "/api/admin/announcements", `{"message":"Hola","minutes":0}`, false); w.Code != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated status = %d", w.Code)
+	}
+	if w := do(http.MethodPost, "/api/admin/announcements", `{"message":"Hola","minutes":0}`, true); w.Code != http.StatusCreated {
+		t.Fatalf("create status = %d, body %q", w.Code, w.Body.String())
+	}
+	w := do(http.MethodGet, "/api/announcements", "", false)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"message":"Hola"`) || !strings.Contains(w.Body.String(), ":8080") {
+		t.Fatalf("announcements = %d %s", w.Code, w.Body.String())
+	}
+	if w := do(http.MethodGet, "/api/qr.png", "", false); w.Code != http.StatusOK && w.Code != http.StatusNotFound {
+		t.Fatalf("qr status = %d", w.Code)
+	}
+	if w := do(http.MethodDelete, "/api/admin/announcements?id=1", "", true); w.Code != http.StatusNoContent {
+		t.Fatalf("delete status = %d", w.Code)
+	}
+}
+
+func TestAdminDeletesGreetings(t *testing.T) {
+	repo, _, _, _ := playerFixture(t)
+	server := New(repo, nil, "", "token")
+	defer server.Close()
+	item, err := repo.AddGreeting(context.Background(), "Ana", "feo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	do := func(path string, auth bool) int {
+		req := httptest.NewRequest(http.MethodDelete, path, nil)
+		if auth {
+			req.Header.Set("X-Admin-Token", "token")
+		}
+		w := httptest.NewRecorder()
+		server.ServeHTTP(w, req)
+		return w.Code
+	}
+	path := "/api/admin/greetings?source=greeting&id=" + strconv.FormatInt(item.ID, 10)
+	if code := do(path, false); code != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated = %d", code)
+	}
+	if code := do(path, true); code != http.StatusNoContent {
+		t.Fatalf("delete = %d", code)
+	}
+	if code := do(path, true); code != http.StatusNotFound {
+		t.Fatalf("second delete = %d", code)
+	}
+	if code := do("/api/admin/greetings?source=x&id=1", true); code != http.StatusBadRequest {
+		t.Fatalf("bad source = %d", code)
+	}
+}
+
+func TestAdminBypassesRequestLimit(t *testing.T) {
+	repo, _, _, _ := playerFixture(t)
+	server := New(repo, nil, "", "token", WithMaxPendingRequests(1))
+	defer server.Close()
+	post := func(token string) int {
+		req := httptest.NewRequest(http.MethodPost, "/api/requests", strings.NewReader(`{"trackId":1}`))
+		req.AddCookie(&http.Cookie{Name: "karaoke_name", Value: "Singer"})
+		if token != "" {
+			req.Header.Set("X-Admin-Token", token)
+		}
+		w := httptest.NewRecorder()
+		server.ServeHTTP(w, req)
+		return w.Code
+	}
+	if code := post(""); code != http.StatusTooManyRequests {
+		t.Fatalf("visitor = %d, want 429", code)
+	}
+	if code := post("wrong"); code != http.StatusTooManyRequests {
+		t.Fatalf("bad token = %d, want 429", code)
+	}
+	if code := post("token"); code != http.StatusCreated {
+		t.Fatalf("admin = %d, want 201", code)
 	}
 }

@@ -43,6 +43,7 @@ type Server struct {
 	shutdownCh chan struct{}
 	shutdown   sync.Once
 	maxPending int
+	listen     string
 }
 
 type CatalogPage struct {
@@ -116,6 +117,11 @@ func New(repo *catalog.Repository, scanner *indexer.Indexer, library, token stri
 	mux.HandleFunc("/api/requests", byMethod(methodMap{http.MethodGet: s.requireAdmin(s.listRequests), http.MethodPost: s.addRequest}))
 	mux.HandleFunc("/api/greetings", byMethod(methodMap{http.MethodGet: s.listGreetings, http.MethodPost: s.addGreeting}))
 	mux.HandleFunc("/api/ticker", onlyGET(s.tickerGreetings))
+	mux.HandleFunc("/api/announcements", onlyGET(s.publicAnnouncements))
+	mux.HandleFunc("/api/qr.png", onlyGET(s.qrImage))
+	mux.HandleFunc("/api/admin/announcements", s.requireAdmin(byMethod(methodMap{http.MethodPost: s.addAnnouncement, http.MethodDelete: s.deleteAnnouncement})))
+	mux.HandleFunc("/api/admin/greetings", onlyDELETE(s.requireAdmin(s.deleteGreeting)))
+	mux.HandleFunc("/api/admin/qr", onlyPOST(s.requireAdmin(s.setShowQR)))
 	mux.HandleFunc("/media/", mediaHandler("media", func(r *http.Request, id int64) (string, string, error) {
 		track, err := s.repo.Get(r.Context(), id)
 		return track.CDGPath, track.MP3Path, err
@@ -382,7 +388,11 @@ func (s *Server) addRequest(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "El mensaje no puede exceder 280 caracteres", http.StatusBadRequest)
 		return
 	}
-	item, err := s.repo.EnqueueWithLimit(r.Context(), body.TrackID, name, body.Message, s.maxPending)
+	limit := s.maxPending
+	if s.authorized(r) {
+		limit = 0
+	}
+	item, err := s.repo.EnqueueWithLimit(r.Context(), body.TrackID, name, body.Message, limit)
 	switch {
 	case errors.Is(err, catalog.ErrRequestLimit):
 		http.Error(w, fmt.Sprintf("Ya tienes %d canciones en la cola. Espera a que se reproduzca alguna.", s.maxPending), http.StatusTooManyRequests)

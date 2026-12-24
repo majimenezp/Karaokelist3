@@ -76,6 +76,16 @@ type Greeting struct {
 	Source    string `json:"source"`
 }
 
+type Announcement struct {
+	ID        int64  `json:"id"`
+	Message   string `json:"message"`
+	CreatedAt string `json:"createdAt"`
+	ExpiresAt string `json:"expiresAt,omitempty"`
+}
+
+// GreetingTTL is how long a standalone greeting stays visible.
+const GreetingTTL = 5 * time.Minute
+
 type Repository struct{ db *sql.DB }
 
 const requestColumns = `id,track_id,title,artist,requester,message,status,requested_at,duration_seconds,cdg_path,mp3_path,kind`
@@ -157,11 +167,18 @@ func Open(path string) (*Repository, error) {
 		message TEXT NOT NULL,
 		created_at TEXT NOT NULL
 	);
+	CREATE TABLE IF NOT EXISTS announcements (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		message TEXT NOT NULL,
+		created_at TEXT NOT NULL,
+		expires_at TEXT NOT NULL DEFAULT ''
+	);
 	CREATE TABLE IF NOT EXISTS settings (
 		key TEXT PRIMARY KEY,
 		value TEXT NOT NULL
 	);
-	INSERT OR IGNORE INTO settings(key,value) VALUES('transition_delay_seconds','15');`)
+	INSERT OR IGNORE INTO settings(key,value) VALUES('transition_delay_seconds','15');
+	INSERT OR IGNORE INTO settings(key,value) VALUES('show_qr','1');`)
 	if err != nil {
 		db.Close()
 		return nil, err
@@ -175,11 +192,16 @@ func Open(path string) (*Repository, error) {
 		{"tracks", "confirmed", `INTEGER NOT NULL DEFAULT 1`},
 		{"tracks", "playable", `INTEGER NOT NULL DEFAULT 1`},
 		{"song_requests", "kind", `TEXT NOT NULL DEFAULT 'cdg'`},
+		{"song_requests", "position", `INTEGER NOT NULL DEFAULT 0`},
 	} {
 		if err := ensureColumn(db, column.table, column.name, column.definition); err != nil {
 			db.Close()
 			return nil, err
 		}
+	}
+	if _, err := db.Exec(`UPDATE song_requests SET position=id WHERE position=0`); err != nil {
+		db.Close()
+		return nil, err
 	}
 	if _, err := db.Exec(`UPDATE song_requests SET status=? WHERE status=?`, RequestQueued, RequestPlaying); err != nil {
 		db.Close()
@@ -424,6 +446,9 @@ func (r *Repository) EnqueueWithLimit(ctx context.Context, trackID int64, reques
 	if err != nil {
 		return Request{}, err
 	}
+	if _, err := tx.ExecContext(ctx, `UPDATE song_requests SET position=(SELECT COALESCE(MAX(position),0)+1 FROM song_requests WHERE id<>?) WHERE id=?`, id, id); err != nil {
+		return Request{}, err
+	}
 	if err := tx.Commit(); err != nil {
 		return Request{}, err
 	}
@@ -435,7 +460,7 @@ func (r *Repository) Requests(ctx context.Context, history bool) ([]Request, err
 	if !history {
 		query += ` WHERE status IN (?,?)`
 	}
-	query += ` ORDER BY id`
+	query += ` ORDER BY position,id`
 	var rows *sql.Rows
 	var err error
 	if history {
@@ -463,7 +488,69 @@ func (r *Repository) Request(ctx context.Context, id int64) (Request, error) {
 }
 
 func (r *Repository) NextRequest(ctx context.Context) (Request, error) {
-	return scanRequest(r.db.QueryRowContext(ctx, `SELECT `+requestColumns+` FROM song_requests WHERE status=? ORDER BY id LIMIT 1`, RequestQueued))
+	return scanRequest(r.db.QueryRowContext(ctx, `SELECT `+requestColumns+` FROM song_requests WHERE status=? ORDER BY position,id LIMIT 1`, RequestQueued))
+}
+
+// MoveQueuedRequest moves a queued request "up", "down" or "top". Moving past either end does nothing.
+func (r *Repository) MoveQueuedRequest(ctx context.Context, id int64, direction string) error {
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	rows, err := tx.QueryContext(ctx, `SELECT id,position FROM song_requests WHERE status=? ORDER BY position,id`, RequestQueued)
+	if err != nil {
+		return err
+	}
+	type entry struct{ id, position int64 }
+	var queue []entry
+	for rows.Next() {
+		var e entry
+		if err := rows.Scan(&e.id, &e.position); err != nil {
+			rows.Close()
+			return err
+		}
+		queue = append(queue, e)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	index := -1
+	for i, e := range queue {
+		if e.id == id {
+			index = i
+		}
+	}
+	if index < 0 {
+		return sql.ErrNoRows
+	}
+	set := func(id, position int64) error {
+		_, err := tx.ExecContext(ctx, `UPDATE song_requests SET position=? WHERE id=?`, position, id)
+		return err
+	}
+	switch direction {
+	case "top":
+		if index > 0 {
+			err = set(id, queue[0].position-1)
+		}
+	case "up", "down":
+		other := index - 1
+		if direction == "down" {
+			other = index + 1
+		}
+		if other >= 0 && other < len(queue) {
+			if err = set(id, queue[other].position); err == nil {
+				err = set(queue[other].id, queue[index].position)
+			}
+		}
+	default:
+		return errors.New("unknown direction")
+	}
+	if err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (r *Repository) SetRequestStatus(ctx context.Context, id int64, status string) error {
@@ -498,12 +585,16 @@ func (r *Repository) AddGreeting(ctx context.Context, name, message string) (Gre
 	return Greeting{ID: id, Name: name, Message: message, CreatedAt: now, Source: "greeting"}, nil
 }
 
+func greetingCutoff() string {
+	return time.Now().UTC().Add(-GreetingTTL).Format(time.RFC3339)
+}
+
 func (r *Repository) Greetings(ctx context.Context) ([]Greeting, error) {
 	rows, err := r.db.QueryContext(ctx, `SELECT id,name,message,created_at,title,artist,source FROM (
-		SELECT id,requester AS name,message,requested_at AS created_at,title,artist,'song' AS source FROM song_requests WHERE trim(message)<>''
+		SELECT id,requester AS name,message,requested_at AS created_at,title,artist,'song' AS source FROM song_requests WHERE trim(message)<>'' AND status IN (?,?)
 		UNION ALL
-		SELECT id,name,message,created_at,'' AS title,'' AS artist,'greeting' AS source FROM greetings
-	) ORDER BY created_at DESC LIMIT 100`)
+		SELECT id,name,message,created_at,'' AS title,'' AS artist,'greeting' AS source FROM greetings WHERE created_at>=?
+	) ORDER BY created_at DESC LIMIT 100`, RequestQueued, RequestPlaying, greetingCutoff())
 	if err != nil {
 		return nil, err
 	}
@@ -519,8 +610,28 @@ func (r *Repository) Greetings(ctx context.Context) ([]Greeting, error) {
 	return items, rows.Err()
 }
 
+func (r *Repository) DeleteGreeting(ctx context.Context, id int64) error {
+	return requireRow(r.db.ExecContext(ctx, `DELETE FROM greetings WHERE id=?`, id))
+}
+
+func (r *Repository) ClearRequestMessage(ctx context.Context, id int64) error {
+	return requireRow(r.db.ExecContext(ctx, `UPDATE song_requests SET message='' WHERE id=? AND message<>''`, id))
+}
+
+func requireRow(result sql.Result, err error) error {
+	if err != nil {
+		return err
+	}
+	if n, err := result.RowsAffected(); err != nil {
+		return err
+	} else if n == 0 {
+		return sql.ErrNoRows
+	}
+	return nil
+}
+
 func (r *Repository) TickerGreetings(ctx context.Context) ([]Greeting, error) {
-	rows, err := r.db.QueryContext(ctx, `SELECT id,name,message,created_at FROM greetings ORDER BY id DESC LIMIT 40`)
+	rows, err := r.db.QueryContext(ctx, `SELECT id,name,message,created_at FROM greetings WHERE created_at>=? ORDER BY id DESC LIMIT 40`, greetingCutoff())
 	if err != nil {
 		return nil, err
 	}
@@ -565,5 +676,67 @@ func (r *Repository) TransitionDelay(ctx context.Context) (int, error) {
 
 func (r *Repository) SetTransitionDelay(ctx context.Context, seconds int) error {
 	_, err := r.db.ExecContext(ctx, `INSERT INTO settings(key,value) VALUES('transition_delay_seconds',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`, strconv.Itoa(seconds))
+	return err
+}
+
+func (r *Repository) AddAnnouncement(ctx context.Context, message string, minutes int) (Announcement, error) {
+	now := time.Now().UTC()
+	item := Announcement{Message: message, CreatedAt: now.Format(time.RFC3339)}
+	if minutes > 0 {
+		item.ExpiresAt = now.Add(time.Duration(minutes) * time.Minute).Format(time.RFC3339)
+	}
+	result, err := r.db.ExecContext(ctx, `INSERT INTO announcements(message,created_at,expires_at) VALUES(?,?,?)`, item.Message, item.CreatedAt, item.ExpiresAt)
+	if err != nil {
+		return Announcement{}, err
+	}
+	item.ID, err = result.LastInsertId()
+	return item, err
+}
+
+func (r *Repository) Announcements(ctx context.Context) ([]Announcement, error) {
+	now := time.Now().UTC().Format(time.RFC3339)
+	rows, err := r.db.QueryContext(ctx, `SELECT id,message,created_at,expires_at FROM announcements WHERE expires_at='' OR expires_at>? ORDER BY id`, now)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := make([]Announcement, 0)
+	for rows.Next() {
+		var item Announcement
+		if err := rows.Scan(&item.ID, &item.Message, &item.CreatedAt, &item.ExpiresAt); err != nil {
+			return nil, err
+		}
+		items = append(items, item)
+	}
+	return items, rows.Err()
+}
+
+func (r *Repository) DeleteAnnouncement(ctx context.Context, id int64) error {
+	result, err := r.db.ExecContext(ctx, `DELETE FROM announcements WHERE id=?`, id)
+	if err != nil {
+		return err
+	}
+	if n, err := result.RowsAffected(); err != nil {
+		return err
+	} else if n == 0 {
+		return sql.ErrNoRows
+	}
+	return nil
+}
+
+func (r *Repository) ShowQR(ctx context.Context) (bool, error) {
+	var value string
+	if err := r.db.QueryRowContext(ctx, `SELECT value FROM settings WHERE key='show_qr'`).Scan(&value); err != nil {
+		return false, err
+	}
+	return value == "1", nil
+}
+
+func (r *Repository) SetShowQR(ctx context.Context, show bool) error {
+	value := "0"
+	if show {
+		value = "1"
+	}
+	_, err := r.db.ExecContext(ctx, `INSERT INTO settings(key,value) VALUES('show_qr',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`, value)
 	return err
 }

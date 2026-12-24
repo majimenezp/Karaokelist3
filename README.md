@@ -5,6 +5,35 @@ browsing the catalog by title, artist, and genre. The projector page renders
 CD+G in a browser Canvas and plays the matching MP3; silent clients can follow
 the same playback state.
 
+[Español](README.es.md)
+
+## Features
+
+**Catalog and playback**
+- Indexes paired CD+G/MP3 files and MP4 video karaoke (AVI/WMV/MPG are flagged for conversion).
+- Search and browse by title, artist, album, collection, and genre; CDG/Video filter.
+- Projector page renders CD+G in a Canvas (or plays video) with audio; fullscreen mode.
+- Silent synchronized lyrics view (`/lyrics`) for phones and other clients.
+- Song queue with automatic advance and a "next singer" announcement with a configurable wait (0–120 s).
+- Admin controls: play next, pause, resume, skip, stop, remove queued songs, clear the party.
+- Admin can reorder the queue (move to top, up, down).
+- Per-visitor limit of pending requests (HTTP 429 when exceeded); the admin is exempt once the token is entered in `/admin` (the catalog sends it from the same browser session).
+
+**Messages and announcements**
+- Song requests with an optional dedication, shown on the projector while the song plays.
+- Standalone greetings that scroll in a bottom marquee and expire after 5 minutes.
+- Song dedications disappear when the song finishes.
+- Admin moderation: delete any greeting or dedication immediately from `/admin`.
+- Admin announcements in a top bar on the projector, with optional expiry.
+- Default top-bar announcement with the connection URLs (LAN IP and hostname plus port).
+- QR code on the projector for the first URL, togglable from `/admin`.
+
+**Operations**
+- Single binary, pure-Go SQLite, no external services.
+- JSON config file, environment variables, and flags.
+- Admin token protects admin actions; errors and panics go to a rotating log file.
+- Plain HTTP: use only on a trusted LAN.
+
 ## Run from source
 
 Requires Go 1.27.5 or newer. The SQLite driver is pure Go; no C compiler or system
@@ -86,7 +115,11 @@ Visitors choose a display name once per browser and can change it from the
 requests and their optional dedications are persisted with the catalog in SQLite.
 Standalone greetings have their own table and appear on `/greetings` and in the
 projector marquee. The song dedication stays at the top of the projector while
-standalone greetings scroll across the bottom. No separate database service is required. The name cookie
+standalone greetings scroll across the bottom. Standalone greetings expire after
+5 minutes; song dedications disappear when the song finishes. The projector shows a
+top bar with the server URLs (LAN IP and hostname plus port) and admin announcements
+(set from `/admin`, optional expiry), and a QR code for the first URL (togglable in
+`/admin`). No separate database service is required. The name cookie
 identifies that browser, not an IP address; people on the same network can use
 separate devices and names.
 

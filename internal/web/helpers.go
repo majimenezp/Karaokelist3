@@ -20,7 +20,10 @@ func byMethod(handlers methodMap) http.HandlerFunc {
 	}
 }
 
-func onlyGET(h http.HandlerFunc) http.HandlerFunc  { return byMethod(methodMap{http.MethodGet: h}) }
+func onlyGET(h http.HandlerFunc) http.HandlerFunc { return byMethod(methodMap{http.MethodGet: h}) }
+func onlyDELETE(h http.HandlerFunc) http.HandlerFunc {
+	return byMethod(methodMap{http.MethodDelete: h})
+}
 func onlyPOST(h http.HandlerFunc) http.HandlerFunc { return byMethod(methodMap{http.MethodPost: h}) }
 
 func (s *Server) requireAdmin(h http.HandlerFunc) http.HandlerFunc {

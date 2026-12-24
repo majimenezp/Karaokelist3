@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log"
 	"os"
+	"strings"
 	"sync"
 	"time"
 
@@ -223,6 +224,22 @@ func (p *playerController) controlLocked(ctx context.Context, action string, tra
 			}
 		}
 		return p.state, nil
+	case "move-up", "move-down", "move-top":
+		if requestID <= 0 {
+			return playerState{}, errRequestNotFound
+		}
+		if err := p.repo.MoveQueuedRequest(ctx, requestID, strings.TrimPrefix(action, "move-")); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return playerState{}, errRequestNotRemovable
+			}
+			return playerState{}, err
+		}
+		if p.state.Status == "announcing" || p.state.Status == "announcement-paused" {
+			if err := p.reannounceLocked(ctx); err != nil {
+				return playerState{}, err
+			}
+		}
+		return p.state, nil
 	case "stop":
 		if p.state.RequestID > 0 && (p.state.Status == "playing" || p.state.Status == "paused") {
 			if err := p.repo.SetRequestStatus(ctx, p.state.RequestID, catalog.RequestQueued); err != nil {
@@ -243,6 +260,19 @@ func (p *playerController) ClearParty(ctx context.Context) error {
 		return err
 	}
 	p.state = playerState{Status: "stopped"}
+	p.signal()
+	return nil
+}
+
+func (p *playerController) ClearRequestMessage(ctx context.Context, id int64) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if err := p.repo.ClearRequestMessage(ctx, id); err != nil {
+		return err
+	}
+	if p.state.RequestID == id {
+		p.state.Message = ""
+	}
 	p.signal()
 	return nil
 }
