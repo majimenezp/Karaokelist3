@@ -247,6 +247,19 @@ func (p *playerController) ClearParty(ctx context.Context) error {
 	return nil
 }
 
+func (p *playerController) ClearRequestMessage(ctx context.Context, id int64) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if err := p.repo.ClearRequestMessage(ctx, id); err != nil {
+		return err
+	}
+	if p.state.RequestID == id {
+		p.state.Message = ""
+	}
+	p.signal()
+	return nil
+}
+
 // validateRequest returns the playable duration of item. It marks the request
 // skipped and returns errTrackNotFound or errDurationUnknown when it cannot play.
 func (p *playerController) validateRequest(ctx context.Context, item catalog.Request) (float64, error) {

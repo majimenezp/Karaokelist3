@@ -392,7 +392,7 @@ async function refreshTicker(){
     ticker.parentElement.hidden=!content;
   }catch(_){}
 }
-if(ticker){refreshTicker();setInterval(refreshTicker,8000);}
+if(ticker){refreshTicker();setInterval(refreshTicker,4000);}
 
 const announceTrack=document.querySelector('#announce-track');
 const qrBox=document.querySelector('#qr-box');
@@ -451,5 +451,24 @@ if(announceForm){
     const response=await sendAdmin('/api/admin/qr',{show:event.target.checked});
     announceStatus.textContent=response.ok?'Preferencia de QR guardada.':(response.status===401?'Token admin inválido':'No se pudo guardar.');
     if(!response.ok)event.target.checked=!event.target.checked;
+  });
+}
+
+const moderationList=document.querySelector('#moderation-list');
+const moderationStatus=document.querySelector('#moderation-status');
+async function refreshModeration(){
+  if(!moderationList)return;
+  try{
+    const items=await (await fetch('/api/greetings')).json();
+    moderationList.innerHTML=items.length?items.map(item=>`<article class="queue-item"><div><strong>“${escapeHTML(item.message)}”</strong><small>${escapeHTML(item.name)} · ${item.source==='song'?`Dedicado a ${escapeHTML(item.title)}`:'Saludo para todos'}</small></div><div class="queue-actions"><button class="button secondary danger" data-delete-message="${item.id}" data-source="${item.source}">Borrar</button></div></article>`).join(''):'<p class="note">No hay mensajes activos.</p>';
+  }catch(_){moderationList.textContent='No se pudieron cargar los mensajes.';}
+}
+if(moderationList){
+  refreshModeration();setInterval(refreshModeration,5000);
+  moderationList.addEventListener('click',async event=>{
+    const id=event.target.dataset.deleteMessage;if(!id)return;
+    const response=await sendAdmin(`/api/admin/greetings?id=${encodeURIComponent(id)}&source=${encodeURIComponent(event.target.dataset.source)}`,undefined,'DELETE');
+    moderationStatus.textContent=response.ok?'Mensaje borrado.':(response.status===401?'Token admin inválido':'No se pudo borrar el mensaje.');
+    refreshModeration();
   });
 }
