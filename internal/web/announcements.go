@@ -6,6 +6,8 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
+	"runtime"
 	"strconv"
 	"strings"
 
@@ -16,6 +18,24 @@ const maxAnnouncementMinutes = 24 * 60
 
 // WithListen sets the listen address used to build the connection URLs shown to guests.
 func WithListen(addr string) Option { return func(s *Server) { s.listen = addr } }
+
+// hostName returns a name that other devices can resolve. On macOS os.Hostname
+// often returns a DHCP placeholder, so the Bonjour name is used instead.
+func hostName() string {
+	if runtime.GOOS == "darwin" {
+		out, err := exec.Command("scutil", "--get", "LocalHostName").Output()
+		if name := strings.TrimSpace(string(out)); err == nil && name != "" {
+			return name + ".local"
+		}
+	}
+	name, err := os.Hostname()
+	name = strings.TrimSpace(name)
+	lower := strings.ToLower(name)
+	if err != nil || name == "" || lower == "localhost" || strings.HasSuffix(lower, ".domain.name") {
+		return ""
+	}
+	return name
+}
 
 func (s *Server) connectURLs() []string {
 	_, port, err := net.SplitHostPort(s.listen)
@@ -35,7 +55,7 @@ func (s *Server) connectURLs() []string {
 		}
 		hosts = append(hosts, ip.String())
 	}
-	if name, err := os.Hostname(); err == nil && name != "" && !strings.EqualFold(name, "localhost") {
+	if name := hostName(); name != "" {
 		hosts = append(hosts, name)
 	}
 	urls := make([]string, 0, len(hosts))
