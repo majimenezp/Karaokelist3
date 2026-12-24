@@ -5,6 +5,34 @@ browsing the catalog by title, artist, and genre. The projector page renders
 CD+G in a browser Canvas and plays the matching MP3; silent clients can follow
 the same playback state.
 
+[Español](README.es.md)
+
+## Features
+
+**Catalog and playback**
+- Indexes paired CD+G/MP3 files and MP4 video karaoke (AVI/WMV/MPG are flagged for conversion).
+- Search and browse by title, artist, album, collection, and genre; CDG/Video filter.
+- Projector page renders CD+G in a Canvas (or plays video) with audio; fullscreen mode.
+- Silent synchronized lyrics view (`/lyrics`) for phones and other clients.
+- Song queue with automatic advance and a "next singer" announcement with a configurable wait (0–120 s).
+- Admin controls: play next, pause, resume, skip, stop, remove queued songs, clear the party.
+- Per-visitor limit of pending requests (HTTP 429 when exceeded).
+
+**Messages and announcements**
+- Song requests with an optional dedication, shown on the projector while the song plays.
+- Standalone greetings that scroll in a bottom marquee and expire after 5 minutes.
+- Song dedications disappear when the song finishes.
+- Admin moderation: delete any greeting or dedication immediately from `/admin`.
+- Admin announcements in a top bar on the projector, with optional expiry.
+- Default top-bar announcement with the connection URLs (LAN IP and hostname plus port).
+- QR code on the projector for the first URL, togglable from `/admin`.
+
+**Operations**
+- Single binary, pure-Go SQLite, no external services.
+- JSON config file, environment variables, and flags.
+- Admin token protects admin actions; errors and panics go to a rotating log file.
+- Plain HTTP: use only on a trusted LAN.
+
 ## Run from source
 
 Requires Go 1.27.5 or newer. The SQLite driver is pure Go; no C compiler or system
