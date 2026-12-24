@@ -22,7 +22,23 @@ import (
 	"github.com/majimenezp/Karaokelist3/internal/web"
 )
 
+// version is set at build time: go build -ldflags "-X main.version=v0.5.0".
+var version = "dev"
+
+func wantsVersion(args []string) bool {
+	for _, arg := range args {
+		if arg == "-version" || arg == "--version" {
+			return true
+		}
+	}
+	return false
+}
+
 func main() {
+	if wantsVersion(os.Args[1:]) {
+		fmt.Println("KaraokeList", version)
+		return
+	}
 	configDir, err := os.UserConfigDir()
 	if err != nil {
 		log.Fatal(err)
@@ -72,6 +88,7 @@ func main() {
 	serveResult := make(chan error, 1)
 	go func() { serveResult <- server.ListenAndServe() }()
 	log.Printf("KaraokeList listening on %s; library %s", cfg.Listen, cfg.Library)
+	log.Printf("KaraokeList %s", version)
 	log.Printf("Web: /catalog | /artists | /genres | /greetings | /admin | /projector | /lyrics")
 
 	var serveErr error

@@ -46,6 +46,9 @@ go run . \
   -admin-token 'choose-a-local-admin-token'
 ```
 
+`./karaokelist -version` prints the build version. Release builds set it with
+`go build -ldflags "-X main.version=v0.5.0"`.
+
 ## Configuration
 
 Settings come from, in increasing priority: built-in defaults, a JSON config
