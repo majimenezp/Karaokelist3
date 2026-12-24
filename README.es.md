@@ -47,6 +47,9 @@ go run . \
 
 Si omites `-admin-token`, el servidor genera uno al arrancar y lo imprime en stderr.
 
+`./karaokelist -version` muestra la versión del binario. Los builds de release la fijan con
+`go build -ldflags "-X main.version=v0.5.0"`.
+
 ## Configuración
 
 Prioridad de menor a mayor: valores por defecto, archivo JSON, variables de entorno

@@ -83,3 +83,15 @@ func TestShutdownHTTPServerWaitsForActiveSSE(t *testing.T) {
 		t.Fatal("server accepted a request after shutdown")
 	}
 }
+
+func TestWantsVersion(t *testing.T) {
+	for args, want := range map[string]bool{"-version": true, "--version": true, "-listen": false, "": false} {
+		var list []string
+		if args != "" {
+			list = []string{"-library", "/x", args}
+		}
+		if got := wantsVersion(list); got != want {
+			t.Fatalf("wantsVersion(%v) = %v, want %v", list, got, want)
+		}
+	}
+}
