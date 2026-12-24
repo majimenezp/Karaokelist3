@@ -192,11 +192,16 @@ func Open(path string) (*Repository, error) {
 		{"tracks", "confirmed", `INTEGER NOT NULL DEFAULT 1`},
 		{"tracks", "playable", `INTEGER NOT NULL DEFAULT 1`},
 		{"song_requests", "kind", `TEXT NOT NULL DEFAULT 'cdg'`},
+		{"song_requests", "position", `INTEGER NOT NULL DEFAULT 0`},
 	} {
 		if err := ensureColumn(db, column.table, column.name, column.definition); err != nil {
 			db.Close()
 			return nil, err
 		}
+	}
+	if _, err := db.Exec(`UPDATE song_requests SET position=id WHERE position=0`); err != nil {
+		db.Close()
+		return nil, err
 	}
 	if _, err := db.Exec(`UPDATE song_requests SET status=? WHERE status=?`, RequestQueued, RequestPlaying); err != nil {
 		db.Close()
@@ -441,6 +446,9 @@ func (r *Repository) EnqueueWithLimit(ctx context.Context, trackID int64, reques
 	if err != nil {
 		return Request{}, err
 	}
+	if _, err := tx.ExecContext(ctx, `UPDATE song_requests SET position=(SELECT COALESCE(MAX(position),0)+1 FROM song_requests WHERE id<>?) WHERE id=?`, id, id); err != nil {
+		return Request{}, err
+	}
 	if err := tx.Commit(); err != nil {
 		return Request{}, err
 	}
@@ -452,7 +460,7 @@ func (r *Repository) Requests(ctx context.Context, history bool) ([]Request, err
 	if !history {
 		query += ` WHERE status IN (?,?)`
 	}
-	query += ` ORDER BY id`
+	query += ` ORDER BY position,id`
 	var rows *sql.Rows
 	var err error
 	if history {
@@ -480,7 +488,69 @@ func (r *Repository) Request(ctx context.Context, id int64) (Request, error) {
 }
 
 func (r *Repository) NextRequest(ctx context.Context) (Request, error) {
-	return scanRequest(r.db.QueryRowContext(ctx, `SELECT `+requestColumns+` FROM song_requests WHERE status=? ORDER BY id LIMIT 1`, RequestQueued))
+	return scanRequest(r.db.QueryRowContext(ctx, `SELECT `+requestColumns+` FROM song_requests WHERE status=? ORDER BY position,id LIMIT 1`, RequestQueued))
+}
+
+// MoveQueuedRequest moves a queued request "up", "down" or "top". Moving past either end does nothing.
+func (r *Repository) MoveQueuedRequest(ctx context.Context, id int64, direction string) error {
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	rows, err := tx.QueryContext(ctx, `SELECT id,position FROM song_requests WHERE status=? ORDER BY position,id`, RequestQueued)
+	if err != nil {
+		return err
+	}
+	type entry struct{ id, position int64 }
+	var queue []entry
+	for rows.Next() {
+		var e entry
+		if err := rows.Scan(&e.id, &e.position); err != nil {
+			rows.Close()
+			return err
+		}
+		queue = append(queue, e)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	index := -1
+	for i, e := range queue {
+		if e.id == id {
+			index = i
+		}
+	}
+	if index < 0 {
+		return sql.ErrNoRows
+	}
+	set := func(id, position int64) error {
+		_, err := tx.ExecContext(ctx, `UPDATE song_requests SET position=? WHERE id=?`, position, id)
+		return err
+	}
+	switch direction {
+	case "top":
+		if index > 0 {
+			err = set(id, queue[0].position-1)
+		}
+	case "up", "down":
+		other := index - 1
+		if direction == "down" {
+			other = index + 1
+		}
+		if other >= 0 && other < len(queue) {
+			if err = set(id, queue[other].position); err == nil {
+				err = set(queue[other].id, queue[index].position)
+			}
+		}
+	default:
+		return errors.New("unknown direction")
+	}
+	if err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (r *Repository) SetRequestStatus(ctx context.Context, id int64, status string) error {
