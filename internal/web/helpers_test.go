@@ -137,3 +137,34 @@ func TestArtistsIndexIsFilteredByLetter(t *testing.T) {
 		t.Fatalf("default page should show first letter only")
 	}
 }
+
+func TestAnnouncementsAndQR(t *testing.T) {
+	repo, _, _, _ := playerFixture(t)
+	server := New(repo, nil, "", "token", WithListen(":8080"))
+	defer server.Close()
+	do := func(method, path, body string, auth bool) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		if auth {
+			req.Header.Set("X-Admin-Token", "token")
+		}
+		w := httptest.NewRecorder()
+		server.ServeHTTP(w, req)
+		return w
+	}
+	if w := do(http.MethodPost, "/api/admin/announcements", `{"message":"Hola","minutes":0}`, false); w.Code != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated status = %d", w.Code)
+	}
+	if w := do(http.MethodPost, "/api/admin/announcements", `{"message":"Hola","minutes":0}`, true); w.Code != http.StatusCreated {
+		t.Fatalf("create status = %d, body %q", w.Code, w.Body.String())
+	}
+	w := do(http.MethodGet, "/api/announcements", "", false)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"message":"Hola"`) || !strings.Contains(w.Body.String(), ":8080") {
+		t.Fatalf("announcements = %d %s", w.Code, w.Body.String())
+	}
+	if w := do(http.MethodGet, "/api/qr.png", "", false); w.Code != http.StatusOK && w.Code != http.StatusNotFound {
+		t.Fatalf("qr status = %d", w.Code)
+	}
+	if w := do(http.MethodDelete, "/api/admin/announcements?id=1", "", true); w.Code != http.StatusNoContent {
+		t.Fatalf("delete status = %d", w.Code)
+	}
+}

@@ -43,6 +43,7 @@ type Server struct {
 	shutdownCh chan struct{}
 	shutdown   sync.Once
 	maxPending int
+	listen     string
 }
 
 type CatalogPage struct {
@@ -116,6 +117,10 @@ func New(repo *catalog.Repository, scanner *indexer.Indexer, library, token stri
 	mux.HandleFunc("/api/requests", byMethod(methodMap{http.MethodGet: s.requireAdmin(s.listRequests), http.MethodPost: s.addRequest}))
 	mux.HandleFunc("/api/greetings", byMethod(methodMap{http.MethodGet: s.listGreetings, http.MethodPost: s.addGreeting}))
 	mux.HandleFunc("/api/ticker", onlyGET(s.tickerGreetings))
+	mux.HandleFunc("/api/announcements", onlyGET(s.publicAnnouncements))
+	mux.HandleFunc("/api/qr.png", onlyGET(s.qrImage))
+	mux.HandleFunc("/api/admin/announcements", s.requireAdmin(byMethod(methodMap{http.MethodPost: s.addAnnouncement, http.MethodDelete: s.deleteAnnouncement})))
+	mux.HandleFunc("/api/admin/qr", onlyPOST(s.requireAdmin(s.setShowQR)))
 	mux.HandleFunc("/media/", mediaHandler("media", func(r *http.Request, id int64) (string, string, error) {
 		track, err := s.repo.Get(r.Context(), id)
 		return track.CDGPath, track.MP3Path, err
