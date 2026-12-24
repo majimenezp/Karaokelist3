@@ -540,6 +540,26 @@ func (r *Repository) Greetings(ctx context.Context) ([]Greeting, error) {
 	return items, rows.Err()
 }
 
+func (r *Repository) DeleteGreeting(ctx context.Context, id int64) error {
+	return requireRow(r.db.ExecContext(ctx, `DELETE FROM greetings WHERE id=?`, id))
+}
+
+func (r *Repository) ClearRequestMessage(ctx context.Context, id int64) error {
+	return requireRow(r.db.ExecContext(ctx, `UPDATE song_requests SET message='' WHERE id=? AND message<>''`, id))
+}
+
+func requireRow(result sql.Result, err error) error {
+	if err != nil {
+		return err
+	}
+	if n, err := result.RowsAffected(); err != nil {
+		return err
+	} else if n == 0 {
+		return sql.ErrNoRows
+	}
+	return nil
+}
+
 func (r *Repository) TickerGreetings(ctx context.Context) ([]Greeting, error) {
 	rows, err := r.db.QueryContext(ctx, `SELECT id,name,message,created_at FROM greetings WHERE created_at>=? ORDER BY id DESC LIMIT 40`, greetingCutoff())
 	if err != nil {

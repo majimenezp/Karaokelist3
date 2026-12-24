@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -166,5 +167,37 @@ func TestAnnouncementsAndQR(t *testing.T) {
 	}
 	if w := do(http.MethodDelete, "/api/admin/announcements?id=1", "", true); w.Code != http.StatusNoContent {
 		t.Fatalf("delete status = %d", w.Code)
+	}
+}
+
+func TestAdminDeletesGreetings(t *testing.T) {
+	repo, _, _, _ := playerFixture(t)
+	server := New(repo, nil, "", "token")
+	defer server.Close()
+	item, err := repo.AddGreeting(context.Background(), "Ana", "feo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	do := func(path string, auth bool) int {
+		req := httptest.NewRequest(http.MethodDelete, path, nil)
+		if auth {
+			req.Header.Set("X-Admin-Token", "token")
+		}
+		w := httptest.NewRecorder()
+		server.ServeHTTP(w, req)
+		return w.Code
+	}
+	path := "/api/admin/greetings?source=greeting&id=" + strconv.FormatInt(item.ID, 10)
+	if code := do(path, false); code != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated = %d", code)
+	}
+	if code := do(path, true); code != http.StatusNoContent {
+		t.Fatalf("delete = %d", code)
+	}
+	if code := do(path, true); code != http.StatusNotFound {
+		t.Fatalf("second delete = %d", code)
+	}
+	if code := do("/api/admin/greetings?source=x&id=1", true); code != http.StatusBadRequest {
+		t.Fatalf("bad source = %d", code)
 	}
 }

@@ -150,3 +150,29 @@ func (s *Server) qrImage(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	_, _ = w.Write(png)
 }
+
+func (s *Server) deleteGreeting(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.URL.Query().Get("id"), 10, 64)
+	if err != nil || id <= 0 {
+		http.Error(w, "id inválido", http.StatusBadRequest)
+		return
+	}
+	switch r.URL.Query().Get("source") {
+	case "greeting":
+		err = s.repo.DeleteGreeting(r.Context(), id)
+	case "song":
+		err = s.player.ClearRequestMessage(r.Context(), id)
+	default:
+		http.Error(w, "source inválido", http.StatusBadRequest)
+		return
+	}
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		http.Error(w, "Mensaje no encontrado", http.StatusNotFound)
+	case err != nil:
+		internalError(w, r, err)
+	default:
+		s.signal()
+		w.WriteHeader(http.StatusNoContent)
+	}
+}

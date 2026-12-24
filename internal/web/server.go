@@ -120,6 +120,7 @@ func New(repo *catalog.Repository, scanner *indexer.Indexer, library, token stri
 	mux.HandleFunc("/api/announcements", onlyGET(s.publicAnnouncements))
 	mux.HandleFunc("/api/qr.png", onlyGET(s.qrImage))
 	mux.HandleFunc("/api/admin/announcements", s.requireAdmin(byMethod(methodMap{http.MethodPost: s.addAnnouncement, http.MethodDelete: s.deleteAnnouncement})))
+	mux.HandleFunc("/api/admin/greetings", onlyDELETE(s.requireAdmin(s.deleteGreeting)))
 	mux.HandleFunc("/api/admin/qr", onlyPOST(s.requireAdmin(s.setShowQR)))
 	mux.HandleFunc("/media/", mediaHandler("media", func(r *http.Request, id int64) (string, string, error) {
 		track, err := s.repo.Get(r.Context(), id)
