@@ -16,7 +16,8 @@ silenciosos siguen el mismo estado de reproducción.
 - Vista de letra silenciosa y sincronizada (`/lyrics`) para teléfonos y otros clientes.
 - Cola de canciones con avance automático y anuncio del siguiente cantante, con espera configurable (0–120 s).
 - Controles de admin: reproducir siguiente, pausar, reanudar, saltar, detener, quitar canciones de la cola y vaciar la fiesta.
-- Límite de pedidos pendientes por visitante (HTTP 429 al superarlo).
+- El admin puede reordenar la cola (al inicio, subir, bajar).
+- Límite de pedidos pendientes por visitante (HTTP 429 al superarlo); el admin queda exento una vez que escribe el token en `/admin` (el catálogo lo envía desde la misma sesión del navegador).
 
 **Mensajes y anuncios**
 - Pedidos de canciones con dedicatoria opcional, visible en el proyector mientras suena la canción.

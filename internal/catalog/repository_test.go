@@ -2,6 +2,7 @@ package catalog
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"path/filepath"
 	"testing"
@@ -156,5 +157,62 @@ func TestGreetingsExpireAndAnnouncements(t *testing.T) {
 	items, err := repo.Announcements(ctx)
 	if err != nil || len(items) != 1 || items[0].Message != "vigente" {
 		t.Fatalf("announcements = %+v, %v", items, err)
+	}
+}
+
+func TestMoveQueuedRequest(t *testing.T) {
+	repo, err := Open(filepath.Join(t.TempDir(), "k.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer repo.Close()
+	ctx := context.Background()
+	if _, err := repo.db.Exec(`INSERT INTO tracks(title,artist,duration_seconds,cdg_path,mp3_path) VALUES('T','A',60,'/a.cdg','/a.mp3')`); err != nil {
+		t.Fatal(err)
+	}
+	var ids []int64
+	for _, name := range []string{"a", "b", "c"} {
+		item, err := repo.Enqueue(ctx, 1, name, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, item.ID)
+	}
+	order := func() string {
+		items, err := repo.Requests(ctx, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := ""
+		for _, item := range items {
+			out += item.Requester
+		}
+		return out
+	}
+	steps := []struct {
+		id        int64
+		direction string
+		want      string
+	}{
+		{ids[2], "up", "acb"},
+		{ids[2], "top", "cab"},
+		{ids[2], "top", "cab"},
+		{ids[2], "down", "acb"},
+		{ids[1], "down", "acb"},
+	}
+	for _, step := range steps {
+		if err := repo.MoveQueuedRequest(ctx, step.id, step.direction); err != nil {
+			t.Fatal(err)
+		}
+		if got := order(); got != step.want {
+			t.Fatalf("after %s: %s, want %s", step.direction, got, step.want)
+		}
+	}
+	next, err := repo.NextRequest(ctx)
+	if err != nil || next.Requester != "a" {
+		t.Fatalf("next = %+v, %v", next, err)
+	}
+	if err := repo.MoveQueuedRequest(ctx, 999, "up"); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("unknown id error = %v", err)
 	}
 }

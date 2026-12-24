@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log"
 	"os"
+	"strings"
 	"sync"
 	"time"
 
@@ -218,6 +219,22 @@ func (p *playerController) controlLocked(ctx context.Context, action string, tra
 			return playerState{}, err
 		}
 		if p.state.NextRequestID == requestID && (p.state.Status == "announcing" || p.state.Status == "announcement-paused") {
+			if err := p.reannounceLocked(ctx); err != nil {
+				return playerState{}, err
+			}
+		}
+		return p.state, nil
+	case "move-up", "move-down", "move-top":
+		if requestID <= 0 {
+			return playerState{}, errRequestNotFound
+		}
+		if err := p.repo.MoveQueuedRequest(ctx, requestID, strings.TrimPrefix(action, "move-")); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return playerState{}, errRequestNotRemovable
+			}
+			return playerState{}, err
+		}
+		if p.state.Status == "announcing" || p.state.Status == "announcement-paused" {
 			if err := p.reannounceLocked(ctx); err != nil {
 				return playerState{}, err
 			}

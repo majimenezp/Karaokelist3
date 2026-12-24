@@ -201,3 +201,28 @@ func TestAdminDeletesGreetings(t *testing.T) {
 		t.Fatalf("bad source = %d", code)
 	}
 }
+
+func TestAdminBypassesRequestLimit(t *testing.T) {
+	repo, _, _, _ := playerFixture(t)
+	server := New(repo, nil, "", "token", WithMaxPendingRequests(1))
+	defer server.Close()
+	post := func(token string) int {
+		req := httptest.NewRequest(http.MethodPost, "/api/requests", strings.NewReader(`{"trackId":1}`))
+		req.AddCookie(&http.Cookie{Name: "karaoke_name", Value: "Singer"})
+		if token != "" {
+			req.Header.Set("X-Admin-Token", token)
+		}
+		w := httptest.NewRecorder()
+		server.ServeHTTP(w, req)
+		return w.Code
+	}
+	if code := post(""); code != http.StatusTooManyRequests {
+		t.Fatalf("visitor = %d, want 429", code)
+	}
+	if code := post("wrong"); code != http.StatusTooManyRequests {
+		t.Fatalf("bad token = %d, want 429", code)
+	}
+	if code := post("token"); code != http.StatusCreated {
+		t.Fatalf("admin = %d, want 201", code)
+	}
+}

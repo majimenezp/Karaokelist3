@@ -388,7 +388,11 @@ func (s *Server) addRequest(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "El mensaje no puede exceder 280 caracteres", http.StatusBadRequest)
 		return
 	}
-	item, err := s.repo.EnqueueWithLimit(r.Context(), body.TrackID, name, body.Message, s.maxPending)
+	limit := s.maxPending
+	if s.authorized(r) {
+		limit = 0
+	}
+	item, err := s.repo.EnqueueWithLimit(r.Context(), body.TrackID, name, body.Message, limit)
 	switch {
 	case errors.Is(err, catalog.ErrRequestLimit):
 		http.Error(w, fmt.Sprintf("Ya tienes %d canciones en la cola. Espera a que se reproduzca alguna.", s.maxPending), http.StatusTooManyRequests)

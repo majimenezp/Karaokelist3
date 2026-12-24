@@ -16,7 +16,8 @@ the same playback state.
 - Silent synchronized lyrics view (`/lyrics`) for phones and other clients.
 - Song queue with automatic advance and a "next singer" announcement with a configurable wait (0–120 s).
 - Admin controls: play next, pause, resume, skip, stop, remove queued songs, clear the party.
-- Per-visitor limit of pending requests (HTTP 429 when exceeded).
+- Admin can reorder the queue (move to top, up, down).
+- Per-visitor limit of pending requests (HTTP 429 when exceeded); the admin is exempt once the token is entered in `/admin` (the catalog sends it from the same browser session).
 
 **Messages and announcements**
 - Song requests with an optional dedication, shown on the projector while the song plays.
